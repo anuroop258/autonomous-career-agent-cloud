@@ -8,9 +8,13 @@ from profile_reasoner import ProfileReasoner
 def test_profile_facts_and_experience_categories_are_truthful():
     reasoner = ProfileReasoner()
 
+    import pytest
+    if not (Path(__file__).resolve().parents[1] / "profile.json").is_file():
+        pytest.skip("Private local profile not configured")
+    profile = reasoner.profile
     cases = (
-        ("Postal code", [], "500089"),
-        ("PIN code", [], "500089"),
+        ("Postal code", [], str(profile["contact"].get("postal_code") or profile["contact"].get("pin_code"))),
+        ("PIN code", [], str(profile["contact"].get("postal_code") or profile["contact"].get("pin_code"))),
         ("Current city", [], "Hyderabad"),
         ("How many years of professional Python experience?", [], "0"),
         ("How many years of professional experience do you have?", [], "0"),
@@ -21,14 +25,14 @@ def test_profile_facts_and_experience_categories_are_truthful():
         ("Highest educational qualification", [], "B.E./B.Tech"),
         ("Expected salary", [], "4"),
         ("What are your current salary expectations?", [], "4"),
-        ("LinkedIn Profile", [], "https://www.linkedin.com/in/anuroop-kudire-b7a322268/"),
+        ("LinkedIn Profile", [], profile["online_profiles"]["linkedin"]),
         ("Are you authorized to work in India?", ["Yes", "No"], "Yes"),
         ("Do you require visa sponsorship?", ["Yes", "No"], "No"),
         ("Do you have certifications?", ["Yes", "No"], "Yes"),
         ("When can you join?", [], "Immediately"),
         ("Which programming languages do you know?", [], "Python, C++, Java, C"),
-        ("What is your phone number?", [], "7032164500"),
-        ("What is your email address?", [], "anuroop954@gmail.com"),
+        ("What is your phone number?", [], str(profile["contact"]["phone"])),
+        ("What is your email address?", [], profile["contact"]["email"]),
         ("What is your college name?", [], "Vasavi College of Engineering"),
         ("What is your specialization?", [], "Electronics and Communication Engineering"),
         ("Are you willing to sign an employment bond?", ["Yes", "No"], "No"),

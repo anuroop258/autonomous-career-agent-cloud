@@ -74,7 +74,7 @@ def test_company_agent_rejects_bogus_email_type_on_experience_textarea():
 def test_reasoner_rejects_email_answer_for_message_question():
     reasoner = ProfileReasoner()
     result = reasoner._validate(
-        {"answer": "anuroop954@gmail.com", "kind": "text", "confidence": 1.0},
+        {"answer": "candidate@example.com", "kind": "text", "confidence": 1.0},
         "Message",
         [],
     )
@@ -84,11 +84,11 @@ def test_reasoner_rejects_email_answer_for_message_question():
 def test_reasoner_accepts_email_only_for_email_question():
     reasoner = ProfileReasoner()
     result = reasoner._validate(
-        {"answer": "anuroop954@gmail.com", "kind": "text", "confidence": 1.0},
+        {"answer": "candidate@example.com", "kind": "text", "confidence": 1.0},
         "Email Address",
         [],
     )
-    assert result["answer"] == "anuroop954@gmail.com"
+    assert result["answer"] == "candidate@example.com"
 
 
 def test_legitimate_email_field_still_classifies_as_email():

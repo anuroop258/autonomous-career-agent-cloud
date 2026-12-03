@@ -9,6 +9,9 @@ sys.path.insert(0, str(ROOT))
 from src.application.common.ai_form_engine import AIFormEngine
 
 PROFILE_PATH = ROOT / "platforms" / "linkedin" / "profile.json"
+import pytest
+if not PROFILE_PATH.is_file():
+    pytest.skip("Private platform profile not configured", allow_module_level=True)
 PROFILE = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 
 
@@ -50,7 +53,7 @@ def test_reasoner_cannot_put_first_name_into_missing_address_or_place():
 
     class FakeReasoner:
         def reason(self, *args, **kwargs):
-            return {"answer": "Anuroop", "kind": "text", "confidence": 1.0}
+            return {"answer": "Sample", "kind": "text", "confidence": 1.0}
 
     engine._get_reasoner = lambda: FakeReasoner()
 

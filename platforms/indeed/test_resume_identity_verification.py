@@ -26,8 +26,8 @@ async def main():
             page = await browser.new_page()
             agent = IndeedAgent()
 
-            target = 'Anuroop_Kudire_abc123_tailored_resume.pdf'
-            stale = 'Anuroop_Kudire_old999_tailored_resume.pdf'
+            target = 'Sample_Candidate_abc123_tailored_resume.pdf'
+            stale = 'Sample_Candidate_old999_tailored_resume.pdf'
 
             await page.set_content(REVIEW_HTML.format(filename=target))
             assert await agent._visible_resume_filename(page) == target

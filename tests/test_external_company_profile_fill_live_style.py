@@ -35,6 +35,9 @@ async def main():
     profile = str(ROOT / "profile.json")
     agent = CompanyWebsiteAgent(profile_path=profile)
     agent.load_profile()
+    import json
+    master = json.loads(Path(profile).read_text(encoding="utf-8"))
+    name = master["candidate"]["full_name"].split()
     agent.profile["application_job_role"] = "Generative AI Engineer"
 
     async with async_playwright() as p:
@@ -45,14 +48,14 @@ async def main():
         filled = await agent.fill_external_profile_fields_deterministically(page)
         assert filled == 8, filled
 
-        assert await page.locator("#firstname").input_value() == "Anuroop"
-        assert await page.locator("#lastname").input_value() == "Kudire"
-        assert await page.locator("#email").input_value() == "anuroop954@gmail.com"
+        assert await page.locator("#firstname").input_value() == agent.get_value("first_name")
+        assert await page.locator("#lastname").input_value() == agent.get_value("last_name")
+        assert await page.locator("#email").input_value() == master["contact"]["email"]
         assert await page.locator("#city").input_value() == "Hyderabad"
         assert await page.locator("#position").input_value() == "genai"
         assert await page.locator("#expected-salary").input_value() == "400000"
         assert await page.locator("#notice-period").input_value() == "0"
-        assert "linkedin.com/in/anuroop-kudire-b7a322268" in await page.locator("#links").input_value()
+        assert master["online_profiles"]["linkedin"].rstrip("/") in await page.locator("#links").input_value()
 
         # No age fact -> remain unresolved.
         assert await page.locator("#age").input_value() == ""

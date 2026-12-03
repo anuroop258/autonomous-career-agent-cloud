@@ -90,6 +90,9 @@ class DummyVerificationPage(DummyPage):
 
 
 def test_external_contact_prefill():
+    import pytest
+    if not (ROOT / "profile.json").is_file():
+        pytest.skip("Private local profile not configured")
     from src.application.common.company_website_agent import CompanyWebsiteAgent
 
     name = DummyElement(placeholder="Name")
@@ -118,9 +121,9 @@ def test_external_contact_prefill():
         count = await agent.fill_contact_fields_deterministically(Page())
         assert count == 4, count
         assert name.value == agent.get_value("full_name")
-        assert email.value == "anuroop954@gmail.com"
-        assert phone.value == "7032164500"
-        assert bare_contact.value == "7032164500"
+        assert email.value == agent.get_value("email")
+        assert phone.value == agent.get_value("phone")
+        assert bare_contact.value == agent.get_value("phone")
 
     asyncio.run(run())
 

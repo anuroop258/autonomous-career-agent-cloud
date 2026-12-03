@@ -5,11 +5,18 @@ A multi-platform job-search and application workspace. It connects job discovery
 **Website:** [https://autonomous-career-agent-cloud.pages.dev/#/](https://autonomous-career-agent-cloud.pages.dev/#/)  
 **GitHub:** https://github.com/anuroop258/autonomous-career-agent-cloud
 
+## Try the public demo
+
+**[Open the live Career Agent workspace](https://autonomous-career-agent-cloud.pages.dev/#/)**
+
+Visitors can explore the dashboard and use the resume matching and job-description analysis tools. Upload a PDF/TXT resume or paste text. PDF extraction and matching are performed in the browser; the job catalogue is retrieved separately. The resulting scores describe skill/text alignment, not a third-party ATS result or hiring probability. The public demo does not grant access to the owner's authenticated browser sessions or private resume-tailoring runner.
+
 ## Capabilities
 
 - **Multi-portal agents:** separate integrations for Naukri, Indeed, LinkedIn, Shine, TimesJobs, and Glassdoor.
 - **Job screening:** evaluate available job descriptions against configured profile information and role requirements, including experience and seniority checks.
 - **Application workflows:** preserve portal-specific flows for native applications and validated external employer routes. A click is not treated as proof of a completed submission.
+- **Visitor resume tools:** browser-local PDF/TXT parsing, catalogue-based job ranking, single-JD match reports, skill-gap analysis and evidence highlighting.
 - **Resume tailoring:** prepare a job-specific resume from the existing master resume and profile material. The documented deterministic path selects and reorders existing skills and projects; it should not invent experience or qualifications.
 - **Custom Q&A:** save reusable question-and-answer pairs for application forms. Questions that cannot be answered from known profile facts can remain for manual review.
 - **Career workspace:** the dashboard includes job search, jobs, applications, tracking, resume tailoring, recruiter discovery, outreach, follow-ups, approvals, browser/CDP status, logs, Custom Q&A, and settings.
@@ -180,8 +187,27 @@ py -m pytest platforms\indeed\test_qa_regression.py -q
 
 Some tests require browser dependencies, portal sessions, or fixtures. Passing unit tests do not replace a supervised live workflow check.
 
+## Repository organization
+
+- `src/application/common/` — shared form engine and external company-site workflows.
+- `platforms/` — platform adapters and browser regression tests.
+- `webapp/` — frontend and backend.
+- `tests/` — cross-platform regression tests.
+- `docs/archive/` — historical development notes; not current setup instructions.
+
+### Public, credential-free frontend tests
+
+```sh
+cd webapp/frontend
+npm run test:resume-match
+npm run test:resume-review
+```
+
+These tests use synthetic resumes and job descriptions; they do not run a live portal or submit applications. Some Python integration tests need a private local profile and a configured browser; do not commit those private files.
+
 ## Project guides
 
+- [Documentation index](docs/README.md)
 - [Start here](README_START_HERE.md)
 - [Run commands](RUN_COMMANDS.md)
 - [Platform-specific application workflows](PLATFORM_APPLICATION_WORKFLOWS.md)
