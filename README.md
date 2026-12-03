@@ -9,7 +9,7 @@ A multi-platform job-search and application workspace. It connects job discovery
 
 **[Open the live Career Agent workspace](https://autonomous-career-agent-cloud.pages.dev/#/)**
 
-Visitors can explore the dashboard and use the resume matching and job-description analysis tools. Upload a PDF/TXT resume or paste text. PDF extraction and matching are performed in the browser; the job catalogue is retrieved separately. The resulting scores describe skill/text alignment, not a third-party ATS result or hiring probability. The public demo does not grant access to the owner's authenticated browser sessions or private resume-tailoring runner.
+Visitors can explore the dashboard and use the resume matching and job-description analysis tools. Upload a PDF/TXT resume or paste text. PDF extraction and matching are performed in the browser; the job catalogue is retrieved separately. The resulting scores describe skill/text alignment, not a third-party ATS result or hiring probability. Public recommendations use a rolling seven-day discovery window and exclude known closed/unavailable records; freshness is not proof of an active vacancy. Historical dashboard and application records are retained. The public demo does not grant access to the owner's authenticated browser sessions or private resume-tailoring runner.
 
 ## Capabilities
 
