@@ -8,13 +8,15 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "predev": "node free-port.mjs 5175"
+    "predev": "node free-port.mjs 5175",
+    "test:resume-match": "node --test tests/resumeMatch.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.47.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.4"
+    "react-router-dom": "^7.18.4",
+    "pdfjs-dist": "5.4.624"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",

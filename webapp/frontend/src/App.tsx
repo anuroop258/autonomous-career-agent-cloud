@@ -10,6 +10,7 @@ import Tracker from "./pages/Tracker";
 import JobDetail from "./pages/JobDetail";
 import Applications from "./pages/Applications";
 import ResumeTailoring from "./pages/ResumeTailoring";
+import ResumeMatch from "./pages/ResumeMatch";
 import Recruiters from "./pages/Recruiters";
 import Outreach from "./pages/Outreach";
 import Followups from "./pages/Followups";
@@ -55,6 +56,7 @@ export default function App() {
             <Route path="/job-search" element={<JobSearch />} />
             <Route path="/tracker" element={<Tracker />} />
             <Route path="/jobs" element={<Jobs />} />
+            <Route path="/resume-match" element={<ResumeMatch />} />
             <Route path="/jobs/:id" element={<JobDetail />} />
             <Route path="/applications" element={<Applications />} />
             <Route path="/resume-tailoring" element={<ResumeTailoring />} />
