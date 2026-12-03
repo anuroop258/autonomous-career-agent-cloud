@@ -22,7 +22,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install pytest PyMuPDF
       - name: Test resume file naming and path safety
-        run: python -m pytest -q tests/test_resume_naming.py tests/test_resume_path_length_guard.py test_resume_integration_path_safety.py
+        run: python -m pytest -q tests/test_resume_naming.py tests/test_resume_path_length_guard.py test_resume_integration_path_safety.py tests/test_public_catalogue_freshness.py
 
   visitor-resume:
     name: Visitor resume matching and review

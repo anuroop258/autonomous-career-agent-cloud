@@ -1,0 +1,58 @@
+name: Import verified catalogue jobs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - data/verified-catalogue-2026-12-03.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import public metadata without resetting dashboard
+        env:
+          CLOUD_CONTROL_API_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, urllib.request, urllib.error, time
+          from pathlib import Path
+          from urllib.parse import urlparse
+          base = os.environ.get("CLOUD_CONTROL_API_BASE", "").rstrip("/") or "https://autonomous-career-agent-cloud.pages.dev"
+          key = os.environ.get("CLOUD_CONTROL_API_KEY", "")
+          if not key or urlparse(base).scheme != "https":
+              raise SystemExit("Missing existing cloud integration settings")
+          rows = json.loads(Path("data/verified-catalogue-2026-12-03.json").read_text())
+          for row in rows:
+              row["id"] = int(hashlib.sha256(row["job_ref"].encode()).hexdigest()[:12], 16)
+          payload = json.dumps({"catalogue_jobs": rows}).encode()
+          request = urllib.request.Request(base + "/api/data/sync", data=payload, headers={"Content-Type": "application/json", "X-API-Key": key}, method="POST")
+          for attempt in range(6):
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      result = json.load(response)
+                  if result.get("catalogue_only") is not True:
+                      raise RuntimeError("Catalogue-only mode not confirmed")
+                  print("Verified catalogue records written:", result["synced"])
+                  if result["synced"] != len(rows):
+                      raise SystemExit("One or more archive identities conflicted; no historical state overwritten")
+                  break
+              except urllib.error.HTTPError as exc:
+                  print("Import response HTTP", exc.code)
+                  if exc.code in (401, 403):
+                      raise SystemExit("Existing integration key rejected")
+                  if attempt == 5:
+                      raise
+              except (OSError, ValueError, RuntimeError) as exc:
+                  if attempt == 5:
+                      raise
+                  print("Catalogue-only route not ready:", type(exc).__name__)
+              time.sleep(20)
+          PY
