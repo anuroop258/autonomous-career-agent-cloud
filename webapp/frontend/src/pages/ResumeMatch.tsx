@@ -29,6 +29,12 @@ async function catalogue(onProgress:(count:number)=>void): Promise<CatalogueJob[
     const normalized = raw.replace(" ", "T");
     const date = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized) ? normalized : normalized + "Z");
     const status = String((job as CatalogueJob & {status?: string}).status || "").trim().toLowerCase();
+    const suffix = /^https:\/\/www\.naukri\.com\/job-listings-.*-(\d{2})(\d{2})(\d{2})\d{6}$/i.exec(job.url || "");
+    if (suffix) {
+      const stamp = Date.parse(`20${suffix[3]}-${suffix[2]}-${suffix[1]}T00:00:00Z`);
+      const today = new Date(now).toISOString().slice(0, 10);
+      if (Number.isFinite(stamp) && stamp < Date.parse(today) - 7 * 86400000) return false;
+    }
     return Number.isFinite(date) && date <= now && date >= now - 7 * 86400000 &&
       !unavailable.has(status) && !!job.url && (job.description || "").trim().length >= 100;
   });

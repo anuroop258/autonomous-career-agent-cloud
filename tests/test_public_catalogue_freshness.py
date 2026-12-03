@@ -18,5 +18,11 @@ def test_rolling_catalogue_window_and_status():
     for row in fixtures:
         db.execute("INSERT INTO jobs VALUES (?, datetime('now', ?), ?, ?, ?)", row)
     db.execute("INSERT INTO jobs VALUES (8, 'invalid', 'discovered', 'https://example.com/8', ?)", ("x"*120,))
-    assert db.execute("SELECT id FROM jobs WHERE " + where).fetchall() == [(1,)]
-    assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 8
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    for ident, days in [(9, 2), (10, 90)]:
+        suffix = (now - timedelta(days=days)).strftime("%d%m%y") + "123456"
+        db.execute("INSERT INTO jobs VALUES (?, datetime('now','-1 day'), 'discovered', ?, ?)",
+                   (ident, "https://www.naukri.com/job-listings-example-" + suffix, "x"*120))
+    assert db.execute("SELECT id FROM jobs WHERE " + where).fetchall() == [(1,), (9,)]
+    assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 10
