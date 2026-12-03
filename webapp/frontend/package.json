@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "predev": "node free-port.mjs 5175",
-    "test:resume-match": "node --test tests/resumeMatch.test.mjs"
+    "test:resume-match": "node --test tests/resumeMatch.test.mjs",
+    "test:resume-review": "node --test tests/resumeReview.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.47.0",
