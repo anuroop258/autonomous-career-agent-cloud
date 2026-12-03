@@ -37,10 +37,11 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "WORKSPACE",
     items: [
+      { to: "/resume-match", label: "Upload Your Resume", icon: FileText },
+      { to: "/resume-tailoring", label: "Resume Tailoring", icon: FileText },
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/job-search", label: "Job Search", icon: Search },
       { to: "/jobs", label: "Jobs", icon: Briefcase },
-      { to: "/resume-match", label: "Upload Your Resume", icon: FileText },
       { to: "/applications", label: "Applications", icon: ClipboardList },
       { to: "/tracker", label: "Tracker", icon: KanbanSquare },
     ],
@@ -48,7 +49,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "APPLICATION WORKFLOW",
     items: [
-      { to: "/resume-tailoring", label: "Resume Tailoring", icon: FileText },
       { to: "/approvals", label: "Approvals", icon: CheckCircle2 },
     ],
   },
