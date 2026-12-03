@@ -125,7 +125,10 @@ export default function Dashboard() {
             Your agent discovers jobs, scores them against your profile, prepares the right résumé and works through the application queue.
             {data ? ` Updated ${new Date(data.generated_at).toLocaleTimeString()}.` : ""}
           </p>
-          <Link to="/job-search"><button className="cream-btn">{active ? "Open run controls" : "Start a job search"}</button></Link>
+          <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <Link to="/job-search" className="cream-btn">{active ? "Open run controls" : "Start a job search"}</Link>
+            <Link to="/resume-match" className="cream-btn">Upload Your Resume</Link>
+          </div>
           <div className="my-goal-stats">
             <span><b>{data?.jobs_discovered ?? "—"}</b>jobs discovered</span>
             <span><b>{data?.jobs.eligible ?? "—"}</b>eligible</span>
