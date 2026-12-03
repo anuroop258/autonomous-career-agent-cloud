@@ -7,43 +7,6 @@ const asJson = v => typeof v === "string" ? v : JSON.stringify(v ?? []);
 export async function onRequestPost({ request, env }) {
   if (!env.DB) return json({ detail: "D1 binding DB is missing" }, 503);
   let body; try { body = await request.json(); } catch { return json({ detail: "Request body must be JSON" }, 400); }
-  // Public catalogue import: update only descriptive fields, never application state.
-  if (Object.prototype.hasOwnProperty.call(body, "catalogue_jobs")) {
-    if (Object.keys(body).length !== 1 || !Array.isArray(body.catalogue_jobs) ||
-        !body.catalogue_jobs.length || body.catalogue_jobs.length > 40) {
-      return json({ detail: "Send only 1–40 catalogue jobs" }, 400);
-    }
-    try {
-      const statements = [];
-      for (const r of body.catalogue_jobs) {
-        if (!Number.isSafeInteger(r.id) || !/^[a-z]+:\d+$/.test(r.job_ref || "") ||
-            !r.job_ref.startsWith(r.platform + ":") || !r.title || !r.company ||
-            !r.original_url || !r.url || !r.discovered_at || !r.description) {
-          return json({ detail: "Invalid catalogue record" }, 400);
-        }
-        const original = new URL(r.original_url), official = new URL(r.url);
-        const when = Date.parse(r.discovered_at);
-        if (original.protocol !== "https:" || official.protocol !== "https:" ||
-            original.username || original.password || official.username || official.password ||
-            !Number.isFinite(when) || when > Date.now() || when < Date.now() - 7 * 86400000) {
-          return json({ detail: "Catalogue record is stale or has an invalid URL" }, 400);
-        }
-        // Match the archived job identity; don't overwrite a different job or an
-        // explicitly closed record. Owner scores, resume links and application
-        // statuses are untouched even when a matching job already exists.
-        statements.push(env.DB.prepare(`INSERT INTO jobs(id,job_ref,platform,source,title,company,location,description,url,discovered_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(job_ref) DO UPDATE SET title=excluded.title,company=excluded.company,
-            location=excluded.location,description=excluded.description,url=excluded.url
-          WHERE (jobs.url=? OR jobs.url=excluded.url)
-            AND lower(trim(coalesce(jobs.status,''))) NOT IN ('expired','job_expired','job_unavailable','closed','job_closed','removed','job_removed','not_accepting_applications','no_longer_available')`)
-          .bind(r.id,r.job_ref,r.platform,r.source || r.platform,r.title,r.company,r.location || "",
-            r.description,r.url,r.discovered_at,NOW(),r.original_url));
-      }
-      const result = await env.DB.batch(statements);
-      return json({ ok:true, catalogue_only:true, synced:result.reduce((n,row)=>n+Number(row.meta?.changes || 0),0) });
-    } catch { return json({ detail: "Catalogue import failed; historical data was not reset" }, 503); }
-  }
   const allowed = ["jobs","applications","custom_qa","qa","resume_versions","resume_files","logs"];
   if (body.reset_snapshot === true) {
     if (Object.keys(body).length !== 1) return json({ detail: "Snapshot reset must be sent as a standalone authenticated request" }, 400);
