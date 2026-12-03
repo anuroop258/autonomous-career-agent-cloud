@@ -1,97 +1,59 @@
-import { useState } from "react";
-import type { ChangeEvent, CSSProperties } from "react";
-import { FileText, Search } from "lucide-react";
-import { PageHeader, ErrorBanner } from "../components/ui";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, FileText } from "lucide-react";
 import { analyzeResume } from "../lib/resumeReview.mjs";
 import type { ResumeReview } from "../lib/resumeReview.mjs";
+import { ResumeHeader, ResumeUpload, ResumeActions, ScoreDial, Metric, Chips, TermsPanel, nextPaint, revealResults } from "../components/ResumeTools";
 
-const textStyle: CSSProperties = { width: "100%", boxSizing: "border-box", border: "1px solid #d8d1c4", borderRadius: 10, padding: 12, background: "#fff", color: "#25231f", resize: "vertical", font: "inherit" };
-const panelStyle: CSSProperties = { padding: 20, minWidth: 0 };
-const muted: CSSProperties = { color: "#6f6a60", fontSize: 13, lineHeight: 1.6 };
-
-function Terms({ title, items, missing = false }: { title: string; items: string[]; missing?: boolean }) {
-  return <div className="reference-panel" style={panelStyle}>
-    <h3 style={{ marginTop: 0 }}>{title} ({items.length})</h3>
-    {items.length ? <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>{items.map(item => <span key={item} className="tag" style={{ background: missing ? "#f7eee0" : "#e4f0e8", color: missing ? "#795022" : "#28563d", padding: "6px 10px" }}>{item}</span>)}</div> : <p style={muted}>None detected.</p>}
-  </div>;
+function Coverage({ value, label }: {value:number|null;label:string}) {
+  return <Metric label={label} value={value===null?"N/A":value+"%"}>{value!==null&&<div className="rt-meter" aria-hidden="true"><span style={{width:value+"%"}}/></div>}</Metric>;
 }
 
 export default function ResumeTailoring() {
-  const [resume, setResume] = useState("");
-  const [jd, setJd] = useState("");
-  const [fileName, setFileName] = useState("");
-  const [reading, setReading] = useState(false);
-  const [report, setReport] = useState<ResumeReview | null>(null);
-  const [error, setError] = useState("");
-  const upload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; e.target.value = "";
-    if (!file) return;
-    setReading(true); setReport(null); setError(""); setResume(""); setFileName("");
-    try { const { extractResume } = await import("../lib/resumeText"); setResume(await extractResume(file)); setFileName(file.name); }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to read your résumé."); }
-    finally { setReading(false); }
+  const [resume,setResume]=useState("");
+  const [jd,setJd]=useState("");
+  const [fileName,setFileName]=useState("");
+  const [reading,setReading]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [progress,setProgress]=useState("");
+  const [report,setReport]=useState<ResumeReview|null>(null);
+  const [error,setError]=useState("");
+  const resultsRef=useRef<HTMLElement>(null);
+  useEffect(()=>{if(report)revealResults(resultsRef.current);},[report]);
+  const upload=async(file:File)=>{
+    setReading(true);setProgress("Extracting text from your file...");setReport(null);setError("");setResume("");setFileName("");
+    try{const {extractResume}=await import("../lib/resumeText");setResume(await extractResume(file));setFileName(file.name);}
+    catch(e){setError(e instanceof Error?e.message:"Unable to read your resume.");}
+    finally{setReading(false);}
   };
-  const analyze = () => {
-    setReport(null); setError("");
-    try { setReport(analyzeResume(resume, jd)); }
-    catch (err) { setError(err instanceof Error ? err.message : "Unable to analyze your résumé."); }
+  const analyze=async()=>{
+    setBusy(true);setReport(null);setError("");setProgress("Comparing your resume with the job description...");
+    try{await nextPaint();setReport(analyzeResume(resume,jd));}
+    catch(e){setError(e instanceof Error?e.message:"Unable to analyze your resume.");}
+    finally{setBusy(false);}
   };
-  return <div className="reference-page">
-    <PageHeader title="Resume Tailoring" subtitle="Compare your own résumé with any job description and see what to improve before applying." />
-    <p style={muted}>Private by design: your résumé and job description are processed on your device. No upload to a server, no AI account, and no automatic application or résumé rewrite.</p>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: 16, marginBottom: 16 }}>
-      <section className="reference-panel" style={panelStyle}>
-        <h2 style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 0, fontSize: 19 }}><FileText size={20}/>1. Upload Your Resume</h2>
-        <p style={muted}>Text-based PDF or TXT, up to 10 MB. You can also paste your résumé.</p>
-        <label style={{ display: "block", padding: 14, border: "1px dashed #c9c0ae", borderRadius: 12, marginBottom: 12 }}>
-          <span style={{ display: "block", marginBottom: 8, fontWeight: 600 }}>{reading ? "Extracting text…" : "Choose résumé file"}</span>
-          <input type="file" accept=".pdf,.txt,application/pdf,text/plain" disabled={reading} onChange={upload}/>
-          {fileName && <span style={{ display: "block", marginTop: 8 }}>{fileName}</span>}
-        </label>
-        <label htmlFor="review-resume" style={{ display: "block", marginBottom: 8 }}>Review or paste résumé text</label>
-        <textarea id="review-resume" style={textStyle} rows={12} maxLength={60000} disabled={reading} value={resume} onChange={e => { setResume(e.target.value); setReport(null); setError(""); }} placeholder="Your experience, skills, projects and education…"/>
-      </section>
-      <section className="reference-panel" style={panelStyle}>
-        <h2 style={{ marginTop: 0, fontSize: 19 }}>2. Job Description</h2>
-        <p style={muted}>Paste the role, responsibilities and qualifications from any job posting.</p>
-        <label htmlFor="review-jd" style={{ display: "block", marginBottom: 8 }}>Paste job description</label>
-        <textarea id="review-jd" style={textStyle} rows={18} maxLength={60000} value={jd} onChange={e => { setJd(e.target.value); setReport(null); setError(""); }} placeholder="Job title, required skills, experience, responsibilities…"/>
+  return <div className="rt-page">
+    <ResumeHeader eyebrow="Application toolkit" title="Resume Tailoring" description="Compare your resume with any job description. Find matching skills, identify gaps and see what to improve."/>
+    <div className="rt-input-grid">
+      <ResumeUpload value={resume} fileName={fileName} reading={reading} disabled={busy||reading} onText={v=>{setResume(v);setReport(null);setError("");}} onFile={upload}/>
+      <section className="rt-panel rt-jd-panel"><div className="rt-panel-title"><span className="rt-icon"><FileText size={21}/></span><div><h2>Job Description</h2><p>Paste the full role and requirements</p></div></div>
+        <textarea aria-label="Job description" className="rt-textarea" rows={11} maxLength={60000} disabled={busy||reading} value={jd} onChange={e=>{setJd(e.target.value);setReport(null);setError("");}} placeholder="Job title, responsibilities, required skills, experience and qualifications..."/>
+        <div className="rt-edit-row"><span className="rt-muted">Include the complete requirements for a useful comparison.</span>{jd.trim()&&<span className="rt-ready">{jd.trim().split(/\s+/).length.toLocaleString()} words</span>}</div>
       </section>
     </div>
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 20 }}>
-      <button className="my-btn dark" disabled={reading || resume.trim().length < 80 || jd.trim().length < 60} onClick={analyze}><Search size={15} style={{ display: "inline", marginRight: 6 }}/>Analyze Resume Match</button>
-      <button className="my-btn soft" disabled={reading} onClick={() => { setResume(""); setJd(""); setFileName(""); setReport(null); setError(""); }}>Clear both</button>
-    </div>
-    {error && <div role="alert"><ErrorBanner message={error}/></div>}
-    {report && <section aria-live="polite">
-      <div className="reference-panel" style={{ ...panelStyle, marginBottom: 16 }}>
-        <h2 style={{ marginTop: 0 }}>Your match report</h2>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 24 }}>
-          <div style={{ textAlign: "center" }}><div className="score-ring" style={{ "--pct": `${report.score}%`, width: 92, height: 92 } as CSSProperties}><div className="score-inner" style={{ fontSize: 22 }}>{report.score}%</div></div><strong>Overall match</strong></div>
-          <div><p><strong>{report.skillCoverage === null ? "Not scored" : report.skillCoverage + "%"}</strong> · Skill mention coverage</p><p><strong>{report.keywordCoverage === null ? "Not scored" : report.keywordCoverage + "%"}</strong> · Other keyword coverage</p></div>
-        </div>
-        <p style={muted}>This is a transparent text-alignment estimate: 70% skill coverage and 30% other keyword coverage when both are available; otherwise the available component is used. It does not predict ATS acceptance or verify qualifications. Skill mentions may include optional requirements.</p>
+    <ResumeActions busy={busy} reading={reading} ready={resume.trim().length>=80&&jd.trim().length>=60} done={!!report} label="Analyze Match" progress={progress} error={error} onRun={analyze} onClear={()=>{setResume("");setJd("");setFileName("");setReport(null);setError("");}}/>
+    {report&&<section className="rt-results" ref={resultsRef} tabIndex={-1} aria-label="Resume match report">
+      <div className="rt-result-hero">
+        <ScoreDial score={report.score}/>
+        <div className="rt-result-copy"><span className="rt-result-kicker"><CheckCircle2 size={15}/>Analysis complete</span><h2>Match Report</h2><p>{report.score>=75?"Strong text alignment":report.score>=45?"Moderate text alignment":"Limited text alignment"} with this job description.</p></div>
+        <div className="rt-metrics"><Coverage value={report.skillCoverage} label="Skill Coverage"/><Coverage value={report.keywordCoverage} label="Keyword Coverage"/><Metric label="Matched Skills" value={report.matchedSkills.length}/><Metric label="Skills to Review" value={report.missingSkills.length}/></div>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 290px), 1fr))", gap: 14, marginBottom: 16 }}>
-        <Terms title="Matched skills" items={report.matchedSkills}/>
-        <Terms title="JD skills not detected" items={report.missingSkills} missing/>
-        <Terms title="Matched keywords" items={report.matchedKeywords}/>
-        <Terms title="Other keywords to review" items={report.missingKeywords} missing/>
+      <p className="rt-fineprint">Score: 70% skill coverage and 30% keyword coverage when both are available. This is a text-alignment estimate, not an ATS acceptance probability or proof of eligibility. Job description mentions may be optional.</p>
+      <div className="rt-pair-grid"><TermsPanel title="Matched Skills" items={report.matchedSkills} tone="good"/><TermsPanel title="Skills Not Detected" items={report.missingSkills} tone="warn"/><TermsPanel title="Matched Keywords" items={report.matchedKeywords} tone="good"/><TermsPanel title="Keywords to Review" items={report.missingKeywords} tone="warn"/></div>
+      <div className="rt-stack">
+        <section className="rt-panel"><div className="rt-section-title"><h3>Suggestions</h3><span className="rt-count">{report.suggestions.length}</span></div><div className="rt-suggestions">{report.suggestions.map((s,i)=><article className="rt-suggestion" key={s.title}><h4><span className="rt-number">{i+1}</span>{s.title}</h4><p>{s.detail}</p></article>)}</div></section>
+        {!!report.evidence.length&&<section className="rt-panel"><details className="rt-details"><summary>Relevant Resume Evidence ({report.evidence.length})</summary><p className="rt-muted">Existing resume excerpts to prioritize. No new achievements have been generated.</p><div className="rt-evidence">{report.evidence.map((e,i)=><article key={i} className="rt-evidence-item"><p>{e.text}</p><Chips items={[...new Set([...e.skills,...e.keywords])]} tone="good"/></article>)}</div></details></section>}
+        {!!report.requirementLines.length&&<section className="rt-panel rt-terms-warn"><details className="rt-details"><summary>Requirements to Verify ({report.requirementLines.length})</summary><p className="rt-muted">Check these original job description excerpts separately. A match score does not verify eligibility.</p><div className="rt-evidence">{report.requirementLines.map((line,i)=><article className="rt-evidence-item" key={i}><p>{line}</p></article>)}</div></details></section>}
       </div>
-      <div className="reference-panel" style={{ ...panelStyle, marginBottom: 16 }}>
-        <h2 style={{ marginTop: 0 }}>Tailoring suggestions</h2>
-        {report.suggestions.map(s => <div key={s.title} style={{ borderBottom: "1px solid #eee8dc", padding: "10px 0" }}><strong>{s.title}</strong><p style={{ margin: "6px 0", lineHeight: 1.65 }}>{s.detail}</p></div>)}
-      </div>
-      {!!report.evidence.length && <div className="reference-panel" style={{ ...panelStyle, marginBottom: 16 }}>
-        <h2 style={{ marginTop: 0 }}>Relevant résumé evidence</h2>
-        <p style={muted}>Existing excerpts to consider prioritizing. No new achievements have been generated.</p>
-        {report.evidence.map((e,i) => <div key={i} style={{ borderBottom: "1px solid #eee8dc", padding: "10px 0" }}><p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "0 0 6px" }}>{e.text}</p><span style={muted}>{[...e.skills,...e.keywords].join(", ")}</span></div>)}
-      </div>}
-      {!!report.requirementLines.length && <div className="reference-panel" style={panelStyle}>
-        <h2 style={{ marginTop: 0 }}>Requirements to verify manually</h2>
-        <p style={muted}>These are extracted JD excerpts, not a determination of eligibility.</p>
-        {report.requirementLines.map((line,i) => <p key={i} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{line}</p>)}
-      </div>}
     </section>}
   </div>;
 }
