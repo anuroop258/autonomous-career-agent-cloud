@@ -46,8 +46,8 @@ def select_candidate(private_dir,bundle,key):
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
-    # Confirmed quarantined AiPrise vacancy, including URL aliases. Do not retry.
-    if any('3763c791-a387-4078-9ca4-00cbfbf9b1a6' in str(row.get(k,'')).lower() for k in ('job_url','target_url','job_key')):stats['quarantined']+=1;continue
+    # Both confirmed quarantined AiPrise vacancies, including URL aliases. Never retry.
+    if any(posting in str(row.get(k,'')).lower() for posting in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2') for k in ('job_url','target_url','job_key')):stats['quarantined']+=1;continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
@@ -73,9 +73,9 @@ def run(private_dir):
  code,audit=api(ORIGIN+'/api/worker/event-runtime?audit=1',token=control,control=True)
  if code!=200 or audit.get('mode')!='read_only_reconciliation' or audit.get('applications_enabled') is not False:raise RuntimeError('Ledger unavailable; no execution sent')
  tasks=audit.get('tasks',[])
- if not any(t.get('task_id')=='249589b6-0213-4005-8ab6-0e2e3c748701' and t.get('state')=='BLOCKED' and t.get('outcome')=='SUBMISSION_UNCERTAIN' for t in tasks):raise RuntimeError('Quarantine not verified')
+ if not all(any(t.get('task_id')==task_id and t.get('state')=='BLOCKED' and t.get('outcome')=='SUBMISSION_UNCERTAIN' for t in tasks) for task_id in ('249589b6-0213-4005-8ab6-0e2e3c748701','4e96f6dd-65e5-48fc-854e-386efebc50ca')):raise RuntimeError('Both quarantines not verified')
  if any(t.get('state') in ('CLAIMED','QUEUED','UNKNOWN_OUTCOME') for t in tasks):raise RuntimeError('Existing active or uncertain task; no execution sent')
- print('QUARANTINE_CONFIRMED_NO_RETRY')
+ print('BOTH_QUARANTINES_CONFIRMED_NO_RETRY')
  code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
