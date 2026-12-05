@@ -1,0 +1,62 @@
+// D1 outbox for queue-only fill execution. No arbitrary URL or automatic submission.
+const response=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private'}});
+const valid=v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v);
+const runId=v=>typeof v==='string'&&/^[0-9]{1,24}$/.test(v);
+const now=()=>Math.floor(Date.now()/1000);
+const eq=(a,b)=>{if(typeof a!=='string'||a.length<32||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;};
+export function configured(env){
+ const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1');
+ return !!env.DB&&env.EVENT_PREVIEW_ENABLED==='1'&&env.EVENT_CONTINUOUS_WAKE_ENABLED==='1'&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED!=='1'&&env.GH_REPO_OWNER==='anuroop258'&&env.GH_REPO_NAME==='autonomous-career-agent-cloud'&&!!env.GH_DISPATCH_TOKEN&&Number.isInteger(cap)&&cap>=1&&cap<=5;
+}
+export const activeDispatchSql="SELECT dispatch_id,state FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') LIMIT 1";
+export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at)
+ SELECT ?,'dispatching',?,? WHERE EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)
+ AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0 AND retry_after<=?)
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED'))
+ AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+ AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
+ AND (SELECT COUNT(*) FROM event_continuous_dispatch WHERE created_at>?)<?
+ ON CONFLICT DO NOTHING RETURNING dispatch_id`;
+export async function wake(env,fetcher=fetch){
+ if(!configured(env))return response({status:'disabled'},503);
+ const db=env.DB,t=now(),id=crypto.randomUUID(),cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1');
+ const row=await db.prepare(reserveSql).bind(id,t,t,t,t-86400,cap).first();
+ if(!row)return response({status:'idle_or_fenced'});
+ try{
+  const r=await fetcher('https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud/actions/workflows/continuous-fill.yml/dispatches',{
+   method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_DISPATCH_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'CareerAgent-continuous-fill','X-GitHub-Api-Version':'2022-11-28'},body:JSON.stringify({ref:'main',inputs:{dispatch_id:id}})});
+  // A workflow may start before acknowledgement; never overwrite running state.
+  const accepted=r.status===204;
+  await db.prepare("UPDATE event_continuous_dispatch SET state=?,result=?,updated_at=? WHERE dispatch_id=? AND state='dispatching'").bind(accepted?'accepted':'blocked',accepted?null:'dispatch_http_'+r.status,now(),id).run();
+  return response({status:accepted?'accepted':'blocked',dispatch_id:id},accepted?202:502);
+ }catch{
+  await db.prepare("UPDATE event_continuous_dispatch SET state='blocked',result='dispatch_ack_unknown',updated_at=? WHERE dispatch_id=? AND state='dispatching'").bind(now(),id).run();
+  return response({status:'blocked',dispatch_id:id},502);
+ }
+}
+export async function handle({request,env},role){
+ if(role==='owner'&&!eq(env.EVENT_OWNER_KEY,request.headers.get('X-Event-Key')||''))return response({detail:'Unauthorized'},401);
+ if(!env.DB)return response({detail:'Ledger unavailable'},503);
+ if(request.method==='GET'&&role==='owner'){
+  try{return response({enabled:configured(env),active:await env.DB.prepare(activeDispatchSql).first()});}catch{return response({detail:'Ledger unavailable'},503);}
+ }
+ if(request.method!=='POST')return response({detail:'Method not allowed'},405);
+ let b;try{const raw=await request.text();if(raw.length>4000)return response({detail:'Too large'},413);b=JSON.parse(raw);}catch{return response({detail:'Invalid request'},400);}
+ if(!b||typeof b!=='object')return response({detail:'Invalid request'},400);
+ try{
+  if(role==='owner'&&b.action==='wake'&&Object.keys(b).length===1)return await wake(env);
+  if(role!=='worker'||!valid(b.dispatch_id)||!runId(b.workflow_run_id))return response({detail:'Invalid request'},400);
+  const db=env.DB,t=now();
+  if(b.action==='start'){
+   if(!configured(env))return response({detail:'Dispatch disabled'},409);
+   const row=await db.prepare("UPDATE event_continuous_dispatch SET state='running',workflow_run_id=?,updated_at=? WHERE dispatch_id=? AND state IN ('dispatching','accepted') AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1) RETURNING dispatch_id").bind(b.workflow_run_id,t,b.dispatch_id).first();
+   return row?response({ok:true}):response({detail:'Reservation not authorized'},409);
+  }
+  if(b.action==='finish'&&['finished','blocked'].includes(b.result)){
+   const row=await db.prepare("UPDATE event_continuous_dispatch SET state=?,result=?,updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state IN ('running','invoking') RETURNING dispatch_id").bind(b.result,b.result==='finished'?'verified_fill_only_ack':'review_required',t,b.dispatch_id,b.workflow_run_id).first();
+   return row?response({ok:true}):response({detail:'Reservation not active'},409);
+  }
+  // A failure before start leaves the outbox active for owner reconciliation.
+  return response({detail:'Unsupported action'},400);
+ }catch{return response({detail:'Dispatch ledger unavailable'},503);}
+}

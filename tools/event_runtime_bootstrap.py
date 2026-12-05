@@ -73,7 +73,7 @@ def visible_result(workspace_id,status):
   print('VISIBLE_WORKFLOW_RESULT',status,code)
  except Exception:print('VISIBLE_WORKFLOW_RESULT_UNAVAILABLE')
 
-def run(private_dir,workspace_id=None):
+def run(private_dir,workspace_id=None,dispatch_id=None):
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
  control=os.environ['CLOUD_CONTROL_API_KEY']
  code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
@@ -82,6 +82,8 @@ def run(private_dir,workspace_id=None):
  bundle_path=private_dir/'career-agent-private.enc';original=bundle_path.read_bytes()
  if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
  candidate=None
+ if dispatch_id and not ready.get('queued_tasks',0):
+  print('CONTINUOUS_QUEUE_EMPTY_NO_MANUAL_FALLBACK');return 0
  if ready.get('queued_tasks',0):
   if workspace_id:raise RuntimeError('Visible workspace cannot consume an existing queue')
   print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
@@ -91,7 +93,7 @@ def run(private_dir,workspace_id=None):
  if not candidate and not ready.get('queued_tasks',0):
   print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');visible_result(workspace_id,'no_eligible_vacancy');return 0 if workspace_id else 2
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
- code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {})},token=control,control=True)
+ code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
@@ -120,9 +122,34 @@ def run(private_dir,workspace_id=None):
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
  visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required')
+ if dispatch_id:
+  if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
+  # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
+  if result.get('outcome')=='SOURCE_UNAVAILABLE' and result.get('status') in ('QUEUED','BLOCKED') and not updated:return 0
+  if result.get('outcome') in ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION') or result.get('status')=='IDLE':return 0
+  if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated:return 0
+  raise RuntimeError('Continuous execution requires review or persistence reconciliation')
  return 0 if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') else 3
 
+def dispatch_result(dispatch_id,action,result=None):
+ import re
+ if not re.fullmatch(r'[a-f0-9-]{36}',dispatch_id or '') or not re.fullmatch(r'[0-9]{1,24}',os.environ.get('GITHUB_RUN_ID','')):raise ValueError('invalid dispatch identity')
+ payload={'action':action,'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']}
+ if result:payload['result']=result
+ code,body=api(ORIGIN+'/api/worker/continuous-dispatch','POST',payload,token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
+ if code!=200 or body.get('ok') is not True:raise RuntimeError('Dispatch acknowledgement unavailable')
+
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);p.add_argument('--workspace-id');args=p.parse_args()
- try:raise SystemExit(run(args.private_dir.resolve(),args.workspace_id))
- except Exception as e:print('BOUNDED_EXECUTION_STOPPED',type(e).__name__);visible_result(args.workspace_id,'workflow_failed');raise SystemExit(1)
+ p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);g=p.add_mutually_exclusive_group();g.add_argument('--workspace-id');g.add_argument('--dispatch-id');args=p.parse_args()
+ started=False
+ try:
+  if args.dispatch_id:dispatch_result(args.dispatch_id,'start');started=True
+  code=run(args.private_dir.resolve(),args.workspace_id,args.dispatch_id)
+  if args.dispatch_id:dispatch_result(args.dispatch_id,'finish','finished' if code==0 else 'blocked')
+  raise SystemExit(code)
+ except Exception as e:
+  print('BOUNDED_EXECUTION_STOPPED',type(e).__name__);visible_result(args.workspace_id,'workflow_failed')
+  if started:
+   try:dispatch_result(args.dispatch_id,'finish','blocked')
+   except Exception:print('DISPATCH_RECONCILIATION_REQUIRED')
+  raise SystemExit(1)
