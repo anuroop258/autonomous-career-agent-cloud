@@ -34,7 +34,15 @@ export async function onRequestPost({request,env}){
  if(body.candidate){
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
   if(outstanding.n)return reply({detail:'Drain existing event work before a one-off candidate'},409);
-  const enqueue=await handle({env,request:new Request('https://autonomous-career-agent-cloud.pages.dev/api/automation/event-preview',{method:'POST',headers:{'X-Event-Key':env.EVENT_OWNER_KEY,'Content-Type':'application/json'},body:JSON.stringify({action:'enqueue',origin:'manual',job:body.candidate})})},'owner');
+  const previous=await env.DB.prepare('SELECT task_id,state,outcome,launch_started,attempt,payload FROM event_application_tasks WHERE job_key=?').bind(body.candidate.job_key).first();
+  let gatewayBody={action:'enqueue',origin:'manual',job:body.candidate};
+  if(previous){
+   const old=JSON.parse(previous.payload);
+   if(previous.state!=='BLOCKED'||previous.launch_started!==0||previous.attempt>=3||!['JOB_REVERIFICATION_FAILED','STALE_VERIFICATION'].includes(previous.outcome)||!['job_key','source','title','company','job_url','target_url','profile_platform'].every(k=>old[k]===body.candidate[k]))return reply({detail:'Existing task requires reconciliation; no duplicate or uncertain retry'},409);
+   // Only known prelaunch verification failures, never an uncertain browser outcome.
+   gatewayBody={action:'restart_reconciled',task_id:previous.task_id,reconciled:true,verified:true,restart_confirmed:true,verified_at:body.candidate.verified_at};
+  }
+  const enqueue=await handle({env,request:new Request('https://autonomous-career-agent-cloud.pages.dev/api/automation/event-preview',{method:'POST',headers:{'X-Event-Key':env.EVENT_OWNER_KEY,'Content-Type':'application/json'},body:JSON.stringify(gatewayBody)})},'owner');
   if(!enqueue.ok)return reply({detail:'Verified candidate was rejected by the original gateway'},enqueue.status);
  }
  // Authoritative history is provided in memory; never restore an old DB over D1.
