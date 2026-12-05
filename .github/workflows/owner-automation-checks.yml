@@ -1,0 +1,23 @@
+name: Owner automation workspace checks
+on:
+  pull_request:
+    paths:
+      - 'functions/api/owner/automation.js'
+      - 'webapp/frontend/src/pages/Recruiters.tsx'
+      - 'webapp/frontend/src/components/Layout.tsx'
+      - 'tests/owner-automation.test.mjs'
+      - '.github/workflows/owner-automation-checks.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/provider-validation.test.mjs
+      - run: npm ci && npm run build && npm run test:resume-match && npm run test:resume-review
+        working-directory: webapp/frontend
