@@ -1,0 +1,7 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {discoveryKey,onRequest} from '../functions/api/automation/discovery.js';
+const root='https://autonomous-career-agent-cloud.pages.dev',secret='a'.repeat(40);
+function req(key,body){return new Request(root+'/api/automation/discovery',{method:'POST',headers:{'X-Discovery-Key':key},body:JSON.stringify(body)});}
+const env={CLOUD_CONTROL_API_KEY:secret,EVENT_OWNER_KEY:'b'.repeat(40),EVENT_PREVIEW_ENABLED:'1',DB:{prepare(){throw Error('must not touch DB')}}};
+test('scope key is separate from owner and integration key',async()=>{const key=await discoveryKey(secret);assert.match(key,/^[0-9a-f]{64}$/);assert.notEqual(key,secret);assert.notEqual(key,await discoveryKey('c'.repeat(40)));assert.equal((await onRequest({env,request:req(secret,{action:'wake'})})).status,401);});
+test('discovery cannot start stop manual enqueue or confirm human action',async()=>{const key=await discoveryKey(secret);for(const body of [{action:'set_continuous',enabled:true},{action:'enqueue',origin:'manual',job:{}},{action:'cancel',task_id:'a'},{action:'confirm_human_resume'},{action:'restart_reconciled'},{action:'wake',extra:true}])assert.equal((await onRequest({env,request:req(key,body)})).status,403);});
+test('key never enables disabled dispatch',async()=>{const key=await discoveryKey(secret);assert.equal((await onRequest({env,request:req(key,{action:'wake'})})).status,503);});
