@@ -33,9 +33,12 @@ function requestSpec(provider, env, id) {
 function bindingDiagnostics(env) {
   const flag = env.PROVIDER_VALIDATION_ENABLED;
   let railwayConfigured = false;
+  let legacyRedirectSupported = true;
+  try { new Request("https://example.com", {redirect:"error"}); } catch { legacyRedirectSupported = false; }
   try { requestSpec("railway", env, "diagnostic-only"); railwayConfigured = true; } catch {}
   return {
-    revision: "provider-bindings-v1",
+    revision: "provider-bindings-v2",
+    legacy_redirect_error_supported: legacyRedirectSupported,
     deployment_commit: /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || "") ? env.CF_PAGES_COMMIT_SHA : null,
     enable_flag_present: flag !== undefined,
     enable_flag_type: typeof flag,
