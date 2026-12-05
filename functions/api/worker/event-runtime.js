@@ -1,4 +1,4 @@
-import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.js';
+import {matchesManualTarget,targetSchema,extendedManualIdentity} from '../../_lib/manual_job_identity.js';
 // Existing integration-key protection comes from _middleware. This is fill-only.
 import {handle} from '../../_lib/event_delivery_preview.js';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -145,6 +145,7 @@ export async function onRequestPost({request,env}){
    await env.DB.prepare(targetSchema).run();
    const target=await env.DB.prepare('SELECT job_url FROM visible_fill_targets WHERE workspace_id=?').bind(body.workspace_id).first();
    if(target&&!matchesManualTarget(target.job_url,body.candidate))return reply({detail:'Candidate does not match owner-selected URL'},409);
+   if(body.candidate.job_key?.startsWith('manual-hosted:')&&(!target||!extendedManualIdentity(target.job_url)))return reply({detail:'Hosted manual candidate requires exact owner URL'},409);
    const r=await fetch(origin+'/workspace/available',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({workspace_id:body.workspace_id})});
    if(!r.ok||!(await r.json()).available)return reply({detail:'Workspace no longer available'},409);
    const reserved=await env.DB.prepare("UPDATE visible_fill_requests SET status='executing' WHERE workspace_id=? AND status='accepted' RETURNING workspace_id").bind(body.workspace_id).first();
@@ -152,6 +153,7 @@ export async function onRequestPost({request,env}){
   }catch{return reply({detail:'Workspace preflight unavailable'},503)}
  }
  if(body.candidate){
+  if(body.candidate.job_key?.startsWith('manual-hosted:')&&!body.workspace_id)return reply({detail:'Hosted manual candidate requires owner workspace'},409);
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
   if(outstanding.n)return reply({detail:'Drain existing event work before a one-off candidate'},409);
   const previous=await env.DB.prepare('SELECT task_id,state,outcome,launch_started,attempt,payload FROM event_application_tasks WHERE job_key=?').bind(body.candidate.job_key).first();
