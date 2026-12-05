@@ -28,7 +28,7 @@ jobs:
           service='9698d099-42ed-43c6-b73a-38faf3a0f125'
           key=os.environ.get('BUNDLE_KEY','')
           control=os.environ.get('CONTROL_KEY','')
-          token=os.environ.get('RAILWAY_SETUP','')
+          token=os.environ.get('RAILWAY_SETUP','').strip()
           try:
               assert len(base64.urlsafe_b64decode(key))==32 and len(control)>=32 and len(token)>=20
           except Exception:raise SystemExit('Missing or invalid setup credentials; no writes')
@@ -37,19 +37,25 @@ jobs:
               def redirect_request(self,*a,**k):return None
           opener=urllib.request.build_opener(NoRedirect())
           def call(url,headers,payload=None):
-              req=urllib.request.Request(url,headers=headers,data=None if payload is None else json.dumps(payload).encode())
+              req=urllib.request.Request(url,headers={**headers,'User-Agent':'CareerAgent-Discovery-Provision/1.0'},data=None if payload is None else json.dumps(payload).encode())
               try:
                   with opener.open(req,timeout=12) as res:return json.loads(res.read(1000000))
-              except urllib.error.HTTPError as exc:raise SystemExit('Endpoint HTTP '+str(exc.code)+'; inspect configuration') from None
+              except urllib.error.HTTPError as exc:
+                  import re
+                  raw=exc.read(4096).decode('utf-8','replace')
+                  match=re.search(r'error code:\s*(\d{4})',raw,re.I)
+                  raise SystemExit('Railway '+stage+' HTTP '+str(exc.code)+(' edge_code='+match.group(1) if match else '')+'; inspect configuration') from None
               except Exception:raise SystemExit('Endpoint unavailable; inspect before retrying') from None
           def graphql(query,variables=None):
               result=call('https://backboard.railway.com/graphql/v2',{'Project-Access-Token':token,'Content-Type':'application/json'},{'query':query,'variables':variables or {}})
               if result.get('errors') or not isinstance(result.get('data'),dict):raise SystemExit('Railway GraphQL rejected request; inspect target before retrying')
               return result['data']
+          stage='identity_read'
           t=graphql('query { projectToken { projectId environmentId } }')['projectToken']
           if t!={'projectId':project,'environmentId':environment}:raise SystemExit('Wrong project or environment; no writes')
           # Staging only: the existing production automation remains untouched.
           q='query ($environmentId: String!) { environmentStagedChanges(environmentId:$environmentId) { id status patch(decryptVariables:false) } }'
+          stage='staged_inventory_read'
           old=graphql(q,{'environmentId':environment})['environmentStagedChanges']
           if old.get('id')!='2d3f4801-f9cf-4798-aeeb-1e66dac86958' or old.get('status')!='STAGED':raise SystemExit('Expected staged service configuration unavailable; no writes')
           patch=old.get('patch')
@@ -60,6 +66,7 @@ jobs:
           values={'CAREER_AGENT_PRIVATE_BUNDLE_KEY':key,'DISCOVERY_SCOPED_KEY':scoped}
           if any(n in current for n in values):raise SystemExit('Target secret already staged; do not overwrite')
           new={'services':{service:{'variables':{n:{'value':v,'isSealed':True} for n,v in values.items()}}}}
+          stage='stage_sealed_variables'
           receipt=graphql('mutation ($environmentId:String!, $input:EnvironmentConfig!) { environmentStageChanges(environmentId:$environmentId,input:$input,merge:true) { id status patch(decryptVariables:false) } }',{'environmentId':environment,'input':new})['environmentStageChanges']
           if receipt.get('id')!=old['id'] or receipt.get('status')!='STAGED':raise SystemExit('Staging acknowledgement unavailable; inspect before retrying')
           result=receipt.get('patch')
