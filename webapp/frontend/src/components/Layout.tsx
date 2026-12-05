@@ -55,7 +55,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "RECRUITER OUTREACH",
     items: [
-      { to: "/recruiters", label: "Recruiters", icon: Users },
+      { to: "/recruiters", label: "Automation", icon: Users },
       { to: "/outreach", label: "Outreach", icon: Send },
       { to: "/followups", label: "Follow-ups", icon: Mail },
     ],
@@ -94,7 +94,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/applications": "Applications",
   "/tracker": "Tracker",
   "/resume-tailoring": "Resume Tailoring",
-  "/recruiters": "Recruiters",
+  "/recruiters": "Automation",
   "/outreach": "Outreach",
   "/followups": "Follow-ups",
   "/approvals": "Approvals",
