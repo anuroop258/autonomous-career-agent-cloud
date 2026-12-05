@@ -54,8 +54,8 @@ def select_candidate(private_dir,bundle,key):
     stats['matcher_pass']+=1
     # Explicit one-off manual-role verification, not continuous freshness evidence.
     # Use only clearly full-time postings; never relax the continuous feed policy.
-    employment=str(row.get('employment_type') or '').casefold().replace('-',' ')
-    if 'full time' not in employment and not re.search(r'full[ -]time',row['description'],re.I):continue
+    employment=re.sub(r'[^a-z]','',str(row.get('employment_type') or '').lower())
+    if employment!='fulltime' or re.search(r'\b(?:intern|internship|volunteer)\b',row['title'],re.I) or re.search(r'\b(?:unpaid|no stipend|unremunerated)\b',row['description'],re.I):continue
     stats['full_time_pass']+=1
     stamp=datetime.now(timezone.utc).isoformat()
     candidate={k:row[k] for k in ('source','job_key','title','company','job_url','target_url')}
