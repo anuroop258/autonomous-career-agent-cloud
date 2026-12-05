@@ -19,7 +19,9 @@ export function validate(b){
  if(selected!==null&&(!Number.isInteger(selected)||selected<0||selected>=tabs.length))return null;
  const jpeg=b.jpeg;
  if(jpeg!==null&&(typeof jpeg!=='string'||jpeg.length>280000||!/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(jpeg)||selected===null))return null;
- return {stage:b.stage,provider:b.provider,outcome:b.outcome??null,error:b.error??null,tabs,selected,jpeg};
+ if(!['captured','previous','unavailable'].includes(b.capture_status)|| (b.captured_at!==null&&(!Number.isSafeInteger(b.captured_at)||b.captured_at<0)))return null;
+ if((b.capture_status==='unavailable')!==(b.captured_at===null))return null;
+ return {stage:b.stage,provider:b.provider,outcome:b.outcome??null,error:b.error??null,tabs,selected,jpeg,capture_status:b.capture_status,captured_at:b.captured_at};
 }
 function encode(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
 const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
