@@ -1,0 +1,75 @@
+name: Cloud readiness audit and GitHub controller validation
+on:
+  push:
+    branches: [verify/cloud-readiness-20261205]
+    paths: ['tools/cloud_readiness_audit.py','.github/workflows/cloud-readiness-once.yml']
+permissions:
+  contents: read
+jobs:
+  controller:
+    if: github.repository == 'anuroop258/autonomous-career-agent-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check new owner endpoint privacy and dispatch one GitHub synthetic validation
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error
+          from datetime import datetime,timezone
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          base="https://autonomous-career-agent-cloud.pages.dev"
+          def call(path,method="GET",data=None,authenticated=True):
+              headers={"Content-Type":"application/json","User-Agent":"CareerAgent-readiness"}
+              if authenticated:headers["X-API-Key"]=os.environ["CONTROL_KEY"]
+              req=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers=headers,method=method)
+              try:
+                  with opener.open(req,timeout=25) as r:return r.status,json.loads(r.read(100000))
+              except urllib.error.HTTPError as e:
+                  try:return e.code,json.loads(e.read(100000))
+                  except Exception:return e.code,{}
+          path="/api/worker/provider-validation"
+          code,data=call("/api/owner/automation",authenticated=False)
+          print("OWNER_ENDPOINT_UNAUTHENTICATED_HTTP",code)
+          if code!=401:raise SystemExit("Owner endpoint not proven protected; stop")
+          code,ledger=call(path)
+          if code!=200 or ledger.get("mode")!="synthetic_validation_only":raise SystemExit("Ledger unavailable")
+          today=datetime.now(timezone.utc).date().isoformat()
+          if any(r.get("provider")=="github" and r.get("day_utc")==today for r in ledger.get("runs",[])):
+              print("GITHUB_VALIDATION_SLOT_ALREADY_USED");raise SystemExit(0)
+          code,out=call(path,"POST",{"provider":"github","confirm_validation":True})
+          print("GITHUB_CONTROLLER_DISPATCH",code,json.dumps({k:out.get(k) for k in ("request_id","status","provider","http_status","applications_enabled")}))
+          if code!=202 or out.get("status")!="accepted" or out.get("applications_enabled") is not False:raise SystemExit("Dispatch not accepted; no retry")
+          PY
+  audit:
+    if: github.repository == 'anuroop258/autonomous-career-agent-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: career-agent-cloud-browser
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing private engine dependencies
+        run: |
+          python -m pip install cryptography 'playwright>=1.55' PyMuPDF google-genai python-dotenv
+          python -m playwright install --with-deps chromium
+      - name: Read-only actual engine, state, official feed and session audit
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: python tools/cloud_readiness_audit.py --private-dir private-data
