@@ -18,6 +18,9 @@ export async function onRequestGet({env}){
   stage='legacy_lane_schema';
   const legacy=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
   if(legacy.n)return reply({ready:false,detail:'Legacy task lane is occupied'},409);
+  stage='uncertain_execution_fence';
+  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
+  if(unsafe.n)return reply({ready:false,detail:'Uncertain execution requires reconciliation; queued work preserved',applications_enabled:false},409);
   stage='event_task_schema';
   const queue=await env.DB.prepare("SELECT SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state='CLAIMED' THEN 1 ELSE 0 END) AS claimed FROM event_application_tasks").first();
   return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true,queued_tasks:queue.queued||0,claimed_tasks:queue.claimed||0});
@@ -31,6 +34,8 @@ export async function onRequestPost({request,env}){
  if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
+ const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
+ if(unsafe.n)return reply({detail:'Uncertain execution requires reconciliation; no provider invoked'},409);
  if(body.candidate){
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
   if(outstanding.n)return reply({detail:'Drain existing event work before a one-off candidate'},409);
