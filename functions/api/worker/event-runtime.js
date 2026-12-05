@@ -107,8 +107,9 @@ export async function onRequestPost({request,env}){
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Native and fill-only lanes must not overlap'},409);
  const text=await request.text();if(text.length>8500000)return reply({detail:'State limit'},413);
  let body;try{body=JSON.parse(text);}catch{return reply({detail:'Invalid JSON'},400);}
- if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
- const provider=body.provider||'railway';if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
+ if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider','workspace_id'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
+ const provider=body.provider||'railway';if(body.workspace_id!==undefined&&(provider!=='railway'||typeof body.workspace_id!=='string'||! /^[a-f0-9]{32}$/.test(body.workspace_id)||env.APIFY_VALIDATION_TOKEN))return reply({detail:'Invalid visible workspace'},400);
+ if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
  if(provider==='apify'){try{apifyConfig(env);}catch{return reply({detail:'Private Actor is not configured'},503);}}
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
@@ -117,6 +118,17 @@ export async function onRequestPost({request,env}){
  if(provider==='apify'){
   const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
   if(!budget.can_reserve_one_run)return reply({detail:'Apify free-credit balance or idle capacity not verified; no execution sent',budget},409);
+ }
+ if(body.workspace_id){
+  // Recheck the exact owner-created workspace immediately before mutating the queue.
+  try{
+   const row=await env.DB.prepare("SELECT status FROM visible_fill_requests WHERE workspace_id=?").bind(body.workspace_id).first();
+   if(!row||row.status!=='accepted')return reply({detail:'No accepted workspace request'},409);
+   const r=await fetch(origin+'/workspace/available',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({workspace_id:body.workspace_id})});
+   if(!r.ok||!(await r.json()).available)return reply({detail:'Workspace no longer available'},409);
+   const reserved=await env.DB.prepare("UPDATE visible_fill_requests SET status='executing' WHERE workspace_id=? AND status='accepted' RETURNING workspace_id").bind(body.workspace_id).first();
+   if(!reserved)return reply({detail:'Visible workspace already reserved'},409);
+  }catch{return reply({detail:'Workspace preflight unavailable'},503)}
  }
  if(body.candidate){
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
@@ -136,7 +148,7 @@ export async function onRequestPost({request,env}){
  const history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
-  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results};
+  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{})};
   const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}

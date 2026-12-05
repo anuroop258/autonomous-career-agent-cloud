@@ -22,7 +22,7 @@ def api(url,method='GET',data=None,token=None,control=False):
   try:return e.code,json.loads(e.read(16384))
   except Exception:return e.code,{}
 
-def select_candidate(private_dir,bundle,key):
+def select_candidate(private_dir,bundle,key,visible=False):
  from cryptography.fernet import Fernet
  with tempfile.TemporaryDirectory(prefix='career-verified-role-') as tmp:
   root=Path(tmp)
@@ -46,6 +46,7 @@ def select_candidate(private_dir,bundle,key):
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
+    if visible and any(i in str(row.get('target_url','')).lower() for i in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2','41af4efa-a550-484e-afde-a9f5f3807eca')):continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
@@ -65,7 +66,7 @@ def select_candidate(private_dir,bundle,key):
    time.sleep(.5)
  return None,stats
 
-def run(private_dir):
+def run(private_dir,workspace_id=None):
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
  control=os.environ['CLOUD_CONTROL_API_KEY']
  code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
@@ -75,14 +76,15 @@ def run(private_dir):
  if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
  candidate=None
  if ready.get('queued_tasks',0):
+  if workspace_id:raise RuntimeError('Visible workspace cannot consume an existing queue')
   print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
  else:
-  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key)
+  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id))
   print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate and not ready.get('queued_tasks',0):
-  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 2
+  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 0 if workspace_id else 2
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
- code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate},token=control,control=True)
+ code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
@@ -91,6 +93,9 @@ def run(private_dir):
   from verify_private_state import verify
   with tempfile.TemporaryDirectory(prefix='career-state-check-') as tmp:
    encrypted=Path(tmp)/'updated.enc';encrypted.write_text(updated,encoding='ascii')
+   import importlib.util,verify_private_state
+   spec=importlib.util.spec_from_file_location('deployed_private_bundle',private_dir/'runner'/'private_bundle.py')
+   module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);verify_private_state.private_bundle=module
    with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):verify(encrypted,key.encode('ascii'))
   # Contents SHA and branch commit are both optimistic guards against stale writes.
   token=os.environ['CAREER_AGENT_DATA_TOKEN']
@@ -110,6 +115,6 @@ def run(private_dir):
  return 0 if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') else 3
 
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);args=p.parse_args()
- try:raise SystemExit(run(args.private_dir.resolve()))
+ p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);p.add_argument('--workspace-id');args=p.parse_args()
+ try:raise SystemExit(run(args.private_dir.resolve(),args.workspace_id))
  except Exception as e:print('BOUNDED_EXECUTION_STOPPED',type(e).__name__);raise SystemExit(1)

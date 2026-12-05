@@ -1,0 +1,42 @@
+name: Visible Chrome fill-only
+run-name: Visible Chrome fill-only ${{ inputs.workspace_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      workspace_id:
+        description: Existing owner-authorized private workspace ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: careeragent-visible-fill
+  cancel-in-progress: false
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install cryptography PyMuPDF python-dotenv requests google-genai
+      - name: Verify a fresh eligible target and attach to exact live workspace
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+          CAREER_AGENT_DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          WORKSPACE_ID: ${{ inputs.workspace_id }}
+        run: |
+          python -c "import os,re; assert re.fullmatch(r'[a-f0-9]{32}',os.environ['WORKSPACE_ID'])"
+          python tools/event_runtime_bootstrap.py --private-dir private-data --workspace-id "$WORKSPACE_ID"
