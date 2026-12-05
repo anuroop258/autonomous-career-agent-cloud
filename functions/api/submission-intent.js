@@ -27,6 +27,8 @@ export async function onRequestPost({request,env}){
    if(payload.source==='owner_url')return reply({detail:'Owner-selected URL requires independently verified eligibility before submission'},409);
    const identity=providerIdentity(JSON.parse(task.payload).target_url);
    if(!identity||identity!==providerIdentity(b.observed_url))return reply({detail:'Exact vacancy identity mismatch'},409);
+   const prior=await db.prepare("SELECT url FROM applications WHERE upper(trim(status)) IN ('APPLIED','SUBMITTED','CONFIRMED','ALREADY_APPLIED','EXTERNAL_SUBMITTED') LIMIT 10001").all();
+   if(!prior.success||prior.results.length>10000||prior.results.some(x=>providerIdentity(x.url)===identity||x.url===payload.target_url||x.url===payload.job_url))return reply({detail:'Existing application or history unavailable'},409);
    const permit=crypto.randomUUID();
    const row=await db.prepare(`INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at)
     SELECT t.task_id,t.job_key,?,t.attempt,t.lease,?,?,'RESERVED',? FROM event_application_tasks t,event_submission_policy p
@@ -41,13 +43,28 @@ export async function onRequestPost({request,env}){
    // Never return an existing permit: a lost acknowledgement must not cause a click.
    return row?reply({permit:row.permit}):reply({detail:'Submission not authorized; no click'},409);
   }
+  if(b.action==='authorize_click'){
+   if(env.EVENT_AUTO_SUBMIT_ENABLED!=='1'||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Submission disabled'},409);
+   if(!['task_id','lease','permit'].every(k=>typeof b[k]==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(b[k])))return reply({detail:'Invalid permit'},400);
+   const armed=await db.prepare(`UPDATE event_submission_intents SET armed_at=?,updated_at=?
+    WHERE task_id=? AND lease=? AND permit=? AND state='RESERVED' AND armed_at IS NULL
+    AND EXISTS(SELECT 1 FROM event_application_tasks t WHERE t.task_id=event_submission_intents.task_id AND t.lease=event_submission_intents.lease
+      AND t.attempt=event_submission_intents.attempt AND t.state='CLAIMED' AND t.lease_until>? AND t.launch_started=1 AND t.stop_requested=0 AND t.origin='continuous'
+      AND t.last_verified_at>=? AND (t.outcome IS NULL OR t.outcome='HUMAN_RESUMING'))
+    AND EXISTS(SELECT 1 FROM event_submission_policy WHERE singleton=1 AND enabled=1)
+    AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)
+    AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME')
+    AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+    RETURNING armed_at`).bind(t,t,b.task_id,b.lease,b.permit,t,t-900).first();
+   return armed?reply({authorized:true}):reply({detail:'Permit not armed; no click'},409);
+  }
   if(b.action==='finish'){
    if(!validateEvidence(b)&&!(b.uncertain===true&&typeof b.task_id==='string'&&typeof b.lease==='string'&&typeof b.permit==='string'))return reply({detail:'Evidence required'},400);
-   const i=await db.prepare('SELECT posting_identity FROM event_submission_intents WHERE task_id=? AND lease=? AND permit=? AND state=\'RESERVED\'').bind(b.task_id,b.lease,b.permit).first();
+   const i=await db.prepare('SELECT posting_identity,armed_at FROM event_submission_intents WHERE task_id=? AND lease=? AND permit=? AND state=\'RESERVED\'').bind(b.task_id,b.lease,b.permit).first();
    if(!i)return reply({detail:'Reservation unavailable'},409);
    // Confirmation pages may have different URLs; adapter must attest the bound vacancy
    // identity in observed_url, not a generic thank-you page.
-   const confirmed=b.uncertain!==true&&providerIdentity(b.observed_url)===i.posting_identity;
+   const confirmed=b.uncertain!==true&&Number.isInteger(i.armed_at)&&providerIdentity(b.observed_url)===i.posting_identity;
    const row=await db.prepare("UPDATE event_submission_intents SET state=?,confirmation_kind=?,evidence_sha256=?,updated_at=? WHERE task_id=? AND lease=? AND permit=? AND state='RESERVED' RETURNING state").bind(confirmed?'CONFIRMED':'UNCERTAIN',confirmed?b.confirmation_kind:null,confirmed?b.evidence_sha256:null,t,b.task_id,b.lease,b.permit).first();
    return row?reply({state:row.state}):reply({detail:'Reservation unavailable'},409);
   }
