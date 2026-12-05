@@ -7,13 +7,27 @@ on:
         description: Existing owner-authorized private workspace ID
         required: true
         type: string
+      diagnostic_only:
+        description: Non-executing dispatch verification
+        required: true
+        default: 'false'
+        type: choice
+        options: ['false','true']
 permissions:
   contents: read
 concurrency:
   group: career-agent-cloud-browser
   cancel-in-progress: false
 jobs:
+  diagnostic:
+    if: inputs.diagnostic_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm authenticated dispatch reached the correct workflow
+        run: echo 'VISIBLE_DISPATCH_DIAGNOSTIC_OK applications_submitted=0 browser_launched=false'
   fill:
+    if: inputs.diagnostic_only == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
