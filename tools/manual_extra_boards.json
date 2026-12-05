@@ -1,0 +1,44 @@
+[
+  {
+    "provider": "lever",
+    "board": "zeta",
+    "company": "Zeta",
+    "approved_hosts": [
+      "jobs.lever.co"
+    ]
+  },
+  {
+    "provider": "greenhouse",
+    "board": "gleanwork",
+    "company": "Glean",
+    "approved_hosts": [
+      "job-boards.greenhouse.io",
+      "boards.greenhouse.io"
+    ]
+  },
+  {
+    "provider": "greenhouse",
+    "board": "razorpaysoftwareprivatelimited",
+    "company": "Razorpay",
+    "approved_hosts": [
+      "job-boards.greenhouse.io",
+      "boards.greenhouse.io"
+    ]
+  },
+  {
+    "provider": "ashby",
+    "board": "uptimeai",
+    "company": "UptimeAI",
+    "approved_hosts": [
+      "jobs.ashbyhq.com"
+    ]
+  },
+  {
+    "provider": "ashby",
+    "board": "bolna",
+    "company": "Bolna AI",
+    "approved_hosts": [
+      "jobs.ashbyhq.com"
+    ]
+  }
+]

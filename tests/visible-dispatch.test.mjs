@@ -44,3 +44,31 @@ test('private Chrome retains native, continuous, legacy and uncertain event exec
  }
  assert.equal(calls,0);
 });
+
+function exactWorkspaceRequest(job_url,portal='blank'){return new Request(workspaceOrigin+'/api/owner/browser-workspace',{method:'POST',headers:{Origin:workspaceOrigin,'X-Automation-Password':'fixture-password'},body:JSON.stringify({portal,job_url})})}
+function exactWorkspaceEnv(history=[]){
+ const e=workspaceEnv();
+ e.GH_REPO_OWNER='anuroop258';e.GH_REPO_NAME='autonomous-career-agent-cloud';e.GH_DISPATCH_TOKEN='fixture';
+ e.DB={prepare(sql){return {first:async()=>sql.startsWith('SELECT enabled')?{enabled:0}:{n:0},all:async()=>({success:true,results:history})}}};
+ return e;
+}
+const exactVacancy='https://jobs.ashbyhq.com/example/4eccaf98-ba19-42ea-b040-e0976d4dadfe';
+test('one URL action passes canonical exact target to existing private runner, not the passive queue',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async(url,opts)=>{calls++;assert.equal(url,workspaceRunner+'/workspace/ticket');assert.equal(opts.redirect,'manual');assert.deepEqual(JSON.parse(opts.body),{portal:'blank',job_url:exactVacancy});return Response.json({url:workspaceRunner+'/workspace/#'+'a'.repeat(50),mode:'exact_fill_only',expires_in:60})});
+ const res=await openWorkspace({request:exactWorkspaceRequest(exactVacancy+'/application?utm_source=fixture'),env:exactWorkspaceEnv()});
+ assert.equal(res.status,200);assert.equal((await res.json()).mode,'exact_fill_only');assert.equal(calls,1);
+});
+test('invalid or quarantined exact vacancy never starts a workspace',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected request')});
+ for(const url of [null,'',exactVacancy+'?jobId=wrong','https://example.com/apply']){
+  assert.equal((await openWorkspace({request:exactWorkspaceRequest(url),env:exactWorkspaceEnv()})).status,400);
+ }
+ assert.equal((await openWorkspace({request:exactWorkspaceRequest(exactVacancy,'naukri'),env:exactWorkspaceEnv()})).status,400);
+ const history=[{payload:JSON.stringify({job_url:exactVacancy,target_url:exactVacancy})}];
+ assert.equal((await openWorkspace({request:exactWorkspaceRequest(exactVacancy+'/application'),env:exactWorkspaceEnv(history)})).status,409);
+ assert.equal(calls,0);
+});
+test('old runner response is not represented as an exact URL launch',async t=>{
+ t.mock.method(globalThis,'fetch',async()=>Response.json({url:workspaceRunner+'/workspace/#'+'a'.repeat(50),mode:'manual_only',expires_in:60}));
+ assert.equal((await openWorkspace({request:exactWorkspaceRequest(exactVacancy),env:exactWorkspaceEnv()})).status,503);
+});

@@ -5,6 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path,PurePosixPath
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import private_bundle
+from vacancy_ranking import choose_candidate, employment_allowed, publication_index, published_time, board_registry, scan_boards
 
 ORIGIN='https://autonomous-career-agent-cloud.pages.dev'
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -74,6 +75,11 @@ def safe_rejection(result):
  detail=result.get('detail')
  return detail if isinstance(detail,str) and detail in known else 'Unclassified controller rejection'
 
+class ManualTargetRejected(RuntimeError):
+ def __init__(self,status):
+  self.status=status
+  super().__init__(status)
+
 def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusions=()):
  from cryptography.fernet import Fernet
  with tempfile.TemporaryDirectory(prefix='career-verified-role-') as tmp:
@@ -92,14 +98,23 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
   from tools.application_history_guard import prior_application
   from tools.discovery_inputs import identity
   wanted=posting_identity(job_url,identity) if job_url else None
-  if job_url and wanted is None:raise ValueError('Unsupported exact job identity')
+  if job_url and wanted is None:raise ManualTargetRejected('unsupported_job_url')
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
+  boards=list(board_registry(cfg,visible))
+  if wanted and not any((b['provider'],b['board'])==wanted[:2] for b in boards):raise ManualTargetRejected('unregistered_board')
   matcher=JDMatcher(root)
   import re
   stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0,prior_event_task=0)
-  for b in cfg['boards']:
+  candidates=[]
+  stats.update(eligible_candidates=0,eligible_companies=0,paid_internships=0)
+  scanned=scan_boards(boards,endpoint,fetch_json) if visible and not wanted else ((b,None,None) for b in boards)
+  for b,prefetched,fetch_error in scanned:
    if wanted and (b['provider'],b['board'])!=wanted[:2]:continue
-   try:rows=parse(b['provider'],b['board'],b['company'],fetch_json(endpoint(b['provider'],b['board'])),set(b['approved_hosts']))
+   try:
+    if fetch_error:raise RuntimeError(fetch_error)
+    raw=prefetched if visible and not wanted else fetch_json(endpoint(b['provider'],b['board']))
+    rows=parse(b['provider'],b['board'],b['company'],raw,set(b['approved_hosts']))
+    metadata=publication_index(b['provider'],raw,lambda url:posting_identity(url,identity))
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
@@ -115,22 +130,47 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
     # Explicit one-off manual-role verification, not continuous freshness evidence.
     # Use only clearly full-time postings; never relax the continuous feed policy.
     employment=re.sub(r'[^a-z]','',str(row.get('employment_type') or '').lower())
-    if employment!='fulltime' or re.search(r'\b(?:intern|internship|volunteer)\b',row['title'],re.I) or re.search(r'\b(?:unpaid|no stipend|unremunerated)\b',row['description'],re.I):continue
-    stats['full_time_pass']+=1
+    meta=metadata.get(posting_identity(row['job_url'],identity),{})
+    if visible:
+     kind=employment_allowed(row,meta,allow_paid_internships=True)
+     if not kind:continue
+    else:
+     if employment!='fulltime' or re.search(r'\b(?:intern|internship|volunteer)\b',row['title'],re.I) or re.search(r'\b(?:unpaid|no stipend|unremunerated)\b',row['description'],re.I):continue
+     kind='full_time'
+    stats['paid_internships' if kind=='paid_internship' else 'full_time_pass']+=1
     stamp=datetime.now(timezone.utc).isoformat()
     candidate={k:row[k] for k in ('source','job_key','title','company','job_url','target_url')}
     candidate.update(schema_version=1,event_id='manual-verified-'+row['job_key'],profile_platform='naukri',first_seen_at=stamp,verified_at=stamp,eligible=True,verified=True)
     if prior_application(root,candidate):stats['prior_application']+=1;continue
-    return candidate,stats
-   time.sleep(.5)
- return None,stats
+    if wanted or not visible:return candidate,stats
+    candidates.append((candidate,float(result['score']),published_time(row,meta)))
+   if not visible or wanted:time.sleep(.5)
+  stats['eligible_candidates']=len(candidates)
+  stats['eligible_companies']=len({c[0]['company'].casefold() for c in candidates})
+  return choose_candidate(candidates,exclusions),stats
 
-def visible_result(workspace_id,status):
+def visible_result(workspace_id,status,required=False):
  if not workspace_id:return
  try:
   code,_=api(ORIGIN+'/api/worker/visible-fill-status','POST',{'workspace_id':workspace_id,'status':status},token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
   print('VISIBLE_WORKFLOW_RESULT',status,code)
- except Exception:print('VISIBLE_WORKFLOW_RESULT_UNAVAILABLE')
+  if required and code!=200:raise RuntimeError('Visible result not acknowledged')
+ except Exception:
+  print('VISIBLE_WORKFLOW_RESULT_UNAVAILABLE')
+  if required:raise
+
+def preserve_state_conflict(repo,token,result,updated):
+ import re
+ task=result.get('task_id')
+ if not isinstance(task,str) or not re.fullmatch(r'[a-f0-9-]{36}',task):raise RuntimeError('State conflict identity invalid')
+ url=repo+'/contents/state-conflicts/'+task+'.enc'
+ encoded=base64.b64encode(updated.encode('ascii')).decode('ascii')
+ code,_=api(url,'PUT',{'message':'Preserve encrypted fill-only state for manual conflict reconciliation','branch':'main','content':encoded},token=token)
+ if code not in (200,201):
+  code,existing=api(url+'?ref=main',token=token)
+  if code!=200 or base64.b64decode(existing.get('content',''))!=updated.encode('ascii'):
+   raise RuntimeError('Encrypted conflict evidence persistence unconfirmed; do not rerun task')
+ print('NEWER_STATE_PRESERVED_CONFLICT_COPY',code)
 
 def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if job_url and (not workspace_id or dispatch_id):raise ValueError('Exact URL requires owner workspace')
@@ -153,10 +193,14 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   if workspace_id:raise RuntimeError('Visible workspace cannot consume an existing queue')
   print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
  else:
-  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id),job_url,exclusions)
+  try:
+   with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id),job_url,exclusions)
+  except ManualTargetRejected as exc:
+   print('MANUAL_TARGET_REJECTED',exc.status);visible_result(workspace_id,exc.status,required=bool(workspace_id));return 0
   print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate and not ready.get('queued_tasks',0):
-  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');visible_result(workspace_id,'no_eligible_vacancy');return 0 if workspace_id else 2
+  status='manual_source_unavailable' if stats.get('boards_failed',0) else 'manual_target_not_eligible' if job_url else 'no_eligible_vacancy'
+  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET',status);visible_result(workspace_id,status,required=bool(workspace_id));return 0 if workspace_id else 2
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
@@ -179,16 +223,23 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   code,meta=api(repo+'/contents/career-agent-private.enc?ref=main',token=token)
   if code!=200:raise RuntimeError('Cannot reconcile current encrypted state')
   if base64.b64decode(meta['content'])!=original:
-   task=str(result.get('task_id') or 'unknown')
-   if not all(c.isalnum() or c=='-' for c in task):raise RuntimeError('State conflict identity invalid')
-   conflict_code,_=api(repo+'/contents/state-conflicts/'+task+'.enc','PUT',{'message':'Preserve encrypted fill-only state for manual conflict reconciliation','branch':'main','content':base64.b64encode(updated.encode('ascii')).decode('ascii')},token=token)
-   print('NEWER_STATE_PRESERVED_CONFLICT_COPY',conflict_code)
+   preserve_state_conflict(repo,token,result,updated)
+   if workspace_id and result.get('applications_submitted')==0 and result.get('status')!='UNKNOWN_OUTCOME':
+    visible_result(workspace_id,'state_conflict',required=True);return 0
    raise RuntimeError('Newer encrypted state exists; no overwrite')
   code,saved=api(repo+'/contents/career-agent-private.enc','PUT',{'message':'Persist bounded fill-only state after verified execution','sha':meta['sha'],'branch':'main','content':base64.b64encode(updated.encode('ascii')).decode('ascii')},token=token)
-  if code not in (200,201):raise RuntimeError('Encrypted state CAS rejected; do not rerun task')
+  if code in (409,422):
+   preserve_state_conflict(repo,token,result,updated)
+   if workspace_id and result.get('applications_submitted')==0 and result.get('status')!='UNKNOWN_OUTCOME':
+    visible_result(workspace_id,'state_conflict',required=True);return 0
+   raise RuntimeError('Encrypted state CAS conflict; no overwrite')
+  if code not in (200,201):raise RuntimeError('Encrypted state persistence unconfirmed; do not rerun task')
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
- visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required')
+ if result.get('status')=='UNKNOWN_OUTCOME' or result.get('applications_submitted')!=0:
+  visible_result(workspace_id,'action_required',required=bool(workspace_id))
+  raise RuntimeError('Provider outcome uncertain; reconciliation required')
+ visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required',required=bool(workspace_id))
  if dispatch_id:
   if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
   # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
@@ -208,6 +259,8 @@ def dispatch_result(dispatch_id,action,result=None):
 
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);g=p.add_mutually_exclusive_group();g.add_argument('--workspace-id');g.add_argument('--dispatch-id');p.add_argument('--job-url');args=p.parse_args()
+ args.job_url=args.job_url or None
+ if args.job_url and not args.workspace_id:p.error('--job-url requires --workspace-id')
  started=False
  try:
   if args.dispatch_id:dispatch_result(args.dispatch_id,'start');started=True

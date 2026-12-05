@@ -17,9 +17,15 @@ export const targetSchema='CREATE TABLE IF NOT EXISTS visible_fill_targets (work
 
 // Send a canonical Ashby posting URL to the pinned V7 Python identity parser.
 export function normalizeManualTarget(value){
- const id=manualJobIdentity(value);if(!id)return null;
+ if(typeof value!=='string'||value.length>2048)return null;
+ let u;try{u=new URL(value)}catch{return null}
+ if(u.hash||u.username||u.password||u.port||u.protocol!=='https:'||!/^https:\/\/[A-Za-z0-9.-]+\//.test(value))return null;
+ const tracking=/^(utm_(source|medium|campaign|term|content|id)|gh_src|lever-source|source|ref)$/;
+ for(const key of u.searchParams.keys())if(!tracking.test(key))return null;
+ const clean=value.split('?')[0];
+ const id=manualJobIdentity(clean);if(!id)return null;
  if(id.startsWith('ashby:')){const [,board,uuid]=id.split(':');return 'https://jobs.ashbyhq.com/'+board+'/'+uuid;}
- return value;
+ return clean;
 }
 // Match UUID across all Ashby aliases, preserving the existing quarantine boundary.
 export function matchesQuarantinedPosting(value,payload){

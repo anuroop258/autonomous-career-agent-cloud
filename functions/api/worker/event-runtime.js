@@ -103,7 +103,7 @@ export async function onRequestGet({env,request}){
   let selection={};
   if(query.searchParams.get('selection')==='1'){
    stage='selection_history';
-   const prior=await env.DB.prepare("SELECT job_key,json_extract(payload,'$.job_url') AS job_url,json_extract(payload,'$.target_url') AS target_url FROM event_application_tasks LIMIT 10001").all();
+   const prior=await env.DB.prepare("SELECT job_key,json_extract(payload,'$.job_url') AS job_url,json_extract(payload,'$.target_url') AS target_url,json_extract(payload,'$.company') AS company FROM event_application_tasks ORDER BY updated_at DESC,task_id DESC LIMIT 10001").all();
    if(!prior.success||!Array.isArray(prior.results)||prior.results.length>10000)return reply({ready:false,detail:'Selection history unavailable',stage},503);
    selection={selection_exclusions:prior.results};
   }

@@ -1,4 +1,4 @@
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {ErrorBanner,StatusBadge} from "../components/ui";
 const PORTALS=["naukri","indeed","linkedin","shine","timesjobs","glassdoor"] as const;
 type Portal=typeof PORTALS[number];
@@ -18,7 +18,8 @@ async function jsonReq<T>(url:string,headers:Record<string,string>,body?:unknown
 }
 export default function OperationalControls({password,tasks,native,refresh}:{password:string;tasks:Task[];native:Partial<Record<Portal,boolean>>;refresh:()=>Promise<void>}){
  const [event,setEvent]=useState<EventState|null>(null),[err,setErr]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
- const [url,setUrl]=useState(""),[title,setTitle]=useState(""),[company,setCompany]=useState(""),[profile,setProfile]=useState<"naukri"|"indeed"|"linkedin">("naukri"),[verified,setVerified]=useState(false);
+ const [url,setUrl]=useState("");
+ const opening=useRef(false);
  const [maxJobs,setMaxJobs]=useState(1);
  const headers={"X-Automation-Password":password};
  async function load(){try{setEvent(await jsonReq<EventState>("/api/owner/event",headers));}catch(e){setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}}
@@ -44,7 +45,22 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
   }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
  }
  const c=event?.continuous;
- const workerReady=c?.health?.some(h=>h.service==="worker"&&h.fresh&&h.state==="READY")===true;
+ async function launchExactUrl(){
+  if(opening.current||busy||!url.trim())return;
+  const target=url.trim();
+  if(!window.confirm("Verify and fill this exact vacancy in a private cloud browser? Final submission remains manual."))return;
+  opening.current=true;setBusy(true);setErr("");setMessage("");
+  const tab=window.open("about:blank","_blank");
+  if(tab)tab.opener=null;
+  try{
+   const result=await jsonReq<{url:string;expires_in:number;mode:string}>("/api/owner/browser-workspace",headers,{portal:"blank",job_url:target});
+   const u=new URL(result.url);
+   if(result.mode!=="exact_fill_only"||u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.search||u.username||u.password||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash))throw Error("Invalid private browser ticket; no application confirmed");
+   setMessage("Private browser authorized. The browser will verify and fill the exact URL automatically when connected. Keep that tab open to see the outcome.");
+   if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
+  }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}
+  finally{opening.current=false;setBusy(false);}
+ }
  const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state)||t.live_human_pause)||[];
  return <>
  {err&&<ErrorBanner message={err}/>}
@@ -60,14 +76,12 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
  <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Run a specific job URL</h2><p>Independent exact-URL fill-only queue. Manually supplied vacancies require your verification; automatically discovered vacancies use the existing official-feed verifier.</p>
- <form onSubmit={e=>{e.preventDefault();if(window.confirm("Queue this exact vacancy for fill-only review? The worker may enter personal data and upload a resume but must not submit."))void act("/api/owner/event",{action:"enqueue_manual",url,title,company,profile_platform:profile,owner_verified:verified});}}>
- <label>Exact application URL<input required type="url" value={url} onChange={e=>{setUrl(e.target.value);setVerified(false)}} placeholder="https://…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
- <div className="panel-grid"><label>Role<input required value={title} onChange={e=>{setTitle(e.target.value);setVerified(false)}} style={{display:"block",width:"100%",padding:8}}/></label><label>Company<input required value={company} onChange={e=>{setCompany(e.target.value);setVerified(false)}} style={{display:"block",width:"100%",padding:8}}/></label></div>
- <p><label>Profile <select value={profile} onChange={e=>{setProfile(e.target.value as typeof profile);setVerified(false)}}><option value="naukri">Naukri</option><option value="indeed">Indeed</option><option value="linkedin">LinkedIn</option></select></label></p>
- <p><label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> I verified the exact vacancy is open, eligible, and not already applied to.</label></p>
- <button className="my-btn dark" disabled={busy||!event?.available||!event.manual_enabled||!workerReady||!verified}>Run exact URL</button>
- {(!event?.manual_enabled||!workerReady)&&<p>Locked until exact-URL worker and shared application history are ready.</p>}
+ <h2>Apply by URL</h2><p>Paste a supported official Ashby, Lever or Greenhouse vacancy URL. CareerAgent verifies eligibility, opens the private cloud browser and fills the exact vacancy. Final submission remains manual.</p>
+ <form onSubmit={e=>{e.preventDefault();void launchExactUrl();}}>
+ <label>Exact application URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
+ <button className="my-btn dark" disabled={busy||!url.trim()||c?.enabled===true}>{busy?"Opening private browser…":"Apply by URL (fill only)"}</button>
+ {c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
+ <p>Only approved employer boards are supported. Unsupported or previously uncertain vacancies are rejected explicitly; no fallback to a different job.</p>
  </form></section>
  <section className="reference-panel" style={{marginBottom:16}}>
  <h2>Individual portal runs</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>

@@ -18,3 +18,7 @@ jobs:
           python-version: '3.12'
       - run: pip install pytest cryptography
       - run: python -m pytest -q tests/test_bootstrap_posting_identity.py
+
+      - name: Build the actual Cloudflare frontend
+        working-directory: webapp/frontend
+        run: npm ci && npm run build

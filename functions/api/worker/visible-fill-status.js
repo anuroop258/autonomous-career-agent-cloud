@@ -1,6 +1,6 @@
 // Existing integration-key middleware authenticates workflow result updates.
 const reply=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private'}});
-const allowed=new Set(['no_eligible_vacancy','workflow_failed','completed','persistence_incomplete','review_ready','action_required']);
+const allowed=new Set(['no_eligible_vacancy','workflow_failed','completed','persistence_incomplete','review_ready','action_required','state_conflict','unregistered_board','unsupported_job_url','manual_target_not_eligible','manual_source_unavailable']);
 export async function onRequestPost({request,env}){
  let b;try{b=await request.json()}catch{return reply({detail:'Invalid result'},400)}
  if(!b||Object.keys(b).length!==2||typeof b.workspace_id!=='string'||!/^[a-f0-9]{32}$/.test(b.workspace_id)||!allowed.has(b.status))return reply({detail:'Invalid result'},400);
