@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory() as temp:
    await page.locator('#screen canvas').wait_for()
    assert await page.locator('#screen canvas').count()==1
    assert lane.locked()
+   # Transfer the exact existing desktop to the worker lane, with real X11 input lock.
+   assert w.active['socket']
+   a=await w.begin_execution(w.active['workspace_id'])
+   assert a['execution'] and lane.locked()
    # Attach to the EXACT visible browser, not a second Chromium.
    remote=await p.chromium.connect_over_cdp('http://127.0.0.1:9222')
    ctx=remote.contexts[0];target=ctx.pages[0]
@@ -55,6 +59,22 @@ with tempfile.TemporaryDirectory() as temp:
    restored=unseal('naukri',token,os.environ['RUNNER_API_KEY'])
    await ctx.add_cookies(restored['cookies'])
    assert any(c['name']=='fixture' for c in await ctx.cookies('https://www.naukri.com'))
+   # Manual input must be blocked at the VNC server, not just in JavaScript.
+   await target.bring_to_front()
+   await target.locator('#answer').focus()
+   await page.locator('#screen canvas').focus()
+   await page.keyboard.type('blocked-input')
+   await asyncio.sleep(.5)
+   assert await target.locator('#answer').input_value()=='same-browser-fixture'
+   await w.end_execution(a,'ATS_REVIEW_READY')
+   assert not a['execution'] and a['stage']=='manual_review' and lane.locked()
+   assert await target.locator('#answer').input_value()=='same-browser-fixture'
+   await target.locator('#answer').focus()
+   await page.locator('#screen canvas').focus()
+   await page.keyboard.type('manual-input')
+   await asyncio.sleep(.5)
+   assert 'manual-input' in await target.locator('#answer').input_value()
+   print('REAL_INPUT_GATE_HANDOVER',json.dumps({'real_server_gate':True,'manual_input_blocked':True,'manual_input_restored':True,'same_filled_tab_survived':True,'one_execution_per_workspace':not await w.availability(a['workspace_id'])}))
    print('VISIBLE_CDP_SESSION_FIXTURE',json.dumps({'same_visible_browser':True,'fill_verified':True,'synthetic_encrypted_cookie_restored':True,'employer_network_used':False}))
    # Real noVNC keyboard/mouse input to headed Chromium; no employer website involved.
    canvas=page.locator('#screen canvas');await canvas.click(position={'x':250,'y':150})
