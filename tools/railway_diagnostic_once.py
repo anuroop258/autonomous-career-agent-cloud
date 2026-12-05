@@ -35,3 +35,56 @@ with tempfile.TemporaryDirectory(prefix='career-real-preflight-') as tmp:
  import fitz
  with fitz.open(root/'resume'/'resume.pdf') as doc:pages=len(doc)
  print('REAL_PRIVATE_PREFLIGHT',json.dumps({'master':result,'page_count':pages,'previous_files_preserved':len(before),'roundtrip_exact':True,'master_latex_present':(root/'resume'/'master_resume.tex').is_file(),'profile_exists':(root/'profile.json').is_file(),'diagnostic_retained':(root/'cloud_private'/'diagnostics'/'4e96f6dd-65e5-48fc-854e-386efebc50ca.enc').is_file(),'original_encrypted_bundle_unchanged':True,'applications_submitted':0},sort_keys=True))
+
+ # Separate synthetic test: actual Chromium, no employer network or personal form data.
+ import asyncio,subprocess,time,socket
+ from playwright.async_api import async_playwright
+ sys.path.insert(0,str(root))
+ from tools.event_preview_worker import cdp_available
+ from human_intervention import inspect_checkpoint,make_resume_claim
+ from src.application.common.cloud_checkpoint import Checkpoint
+ async def browser_test():
+  from urllib.parse import urlsplit
+  with tempfile.TemporaryDirectory(prefix='career-browser-fixture-') as name:
+   work=Path(name); (work/'resume').mkdir()
+   resume=work/'resume'/'fixture.pdf'
+   doc=fitz.open();doc.new_page();doc.save(resume);doc.close()
+   os.environ['CAREER_CHECKPOINT_KEY']=Fernet.generate_key().decode()
+   task='fixture-task';lease='fixture-lease'
+   url='https://jobs.ashbyhq.com/fixture/11111111-2222-4333-8444-555555555555'
+   wrong='https://jobs.ashbyhq.com/fixture/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+   claim={'task_id':task,'lease':lease,'payload':json.dumps({'profile_platform':'naukri','target_url':url})}
+   cp=work/'cloud_private'/'checkpoints'/task/(lease+'.enc')
+   with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+   async with async_playwright() as p:
+    process=subprocess.Popen([p.chromium.executable_path,'--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+str(port),'--user-data-dir='+str(work/'chrome'),'about:blank'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+     stop=time.monotonic()+15
+     while not cdp_available(port):
+      if process.poll() is not None or time.monotonic()>stop:raise RuntimeError('synthetic Chromium startup')
+      await asyncio.sleep(.2)
+     browser=await p.chromium.connect_over_cdp('http://127.0.0.1:'+str(port))
+     context=browser.contexts[0];page=context.pages[0]
+     await context.route('**/*',lambda route:route.fulfill(status=200,content_type='text/html',body='<html><title>Local fixture</title><input id="verification"></html>'))
+     await page.goto(url)
+     checkpoint=Checkpoint(cp,task,port,'naukri',url)
+     await checkpoint.capture(context,page,'CAPTCHA_REQUIRED',resume=resume)
+     path,data,row=inspect_checkpoint(work,claim,{'jobs.ashbyhq.com'})
+     assert row['url']==url
+     copy=make_resume_claim(work,claim,{'jobs.ashbyhq.com'})
+     assert copy['resume_url']==url and copy['resume_lease']!=lease
+     assert cp.read_bytes()==cp.with_name(copy['resume_lease']+'.enc').read_bytes()
+     await page.goto(wrong)
+     try:make_resume_claim(work,claim,{'jobs.ashbyhq.com'})
+     except ValueError:pass
+     else:raise AssertionError('wrong vacancy accepted')
+     await page.goto(url);await page.close()
+     try:inspect_checkpoint(work,claim,{'jobs.ashbyhq.com'})
+     except RuntimeError:pass
+     else:raise AssertionError('closed tab accepted')
+     print('REAL_CHROMIUM_CHECKPOINT_FIXTURE',json.dumps({'same_tab_verified':True,'checkpoint_copy_exact':True,'different_vacancy_rejected':True,'closed_tab_rejected':True,'employer_network_used':False,'applications_submitted':0}))
+    finally:
+     process.terminate()
+     try:process.wait(timeout=5)
+     except subprocess.TimeoutExpired:process.kill();process.wait()
+ asyncio.run(browser_test())
