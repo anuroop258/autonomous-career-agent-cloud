@@ -84,7 +84,7 @@ def run(private_dir):
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
- print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','upstream_status','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
+ print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
  updated=result.get('private_bundle')
  if updated:
