@@ -64,3 +64,5 @@ jobs:
               code,d=get(url,token)
               print('CF_DEPLOYMENTS',code,json.dumps([{'id':x.get('id'),'stage':x.get('latest_stage',{}).get('name'),'status':x.get('latest_stage',{}).get('status'),'commit':x.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')} for x in d.get('result',[])]))
           PY
+
+# Recheck production after private engine input-gate repair.
