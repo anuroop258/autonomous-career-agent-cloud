@@ -9,7 +9,7 @@ on:
         required: true
         default: job_search
         type: choice
-        options: [job_search, tailor_resume]
+        options: [job_search, tailor_resume, smoke_test]
       job_ref:
         description: Existing job reference for resume tailoring (portal:id)
         required: false
@@ -52,28 +52,12 @@ concurrency:
 
 jobs:
   run-agent:
-    if: ${{ inputs.operation == 'tailor_resume' || inputs.confirm_submit == 'YES' }}
+    if: ${{ inputs.operation == 'tailor_resume' || (inputs.operation == 'job_search' && inputs.confirm_submit == 'YES') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Check out application code
         uses: actions/checkout@v4
-
-      - name: Register GitHub run with Cloudflare
-        env:
-          CLOUD_CONTROL_API_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
-          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
-          CAREER_AGENT_TASK_ID: ${{ inputs.request_id }}
-        run: python tools/report_cloud_status.py --status running --error 'GitHub Actions runner registered; preparing private data checkout'
-
-      - name: Check out private encrypted data bundle
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ vars.CAREER_AGENT_DATA_REPO }}
-          ref: main
-          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
-          path: private-data
-          persist-credentials: true
 
       - name: Validate required settings
         shell: bash
@@ -91,9 +75,28 @@ jobs:
           test -n "$REPORT_KEY" || { echo 'Missing CLOUD_CONTROL_API_KEY secret'; exit 1; }
           test -n "$REPORT_BASE" || { echo 'Missing CLOUD_CONTROL_API_BASE repository variable'; exit 1; }
           test -n "$DATA_REPO" || { echo 'Missing CAREER_AGENT_DATA_REPO repository variable'; exit 1; }
+          [[ "$DATA_REPO" == 'anuroop258/autonomous-career-agent-private-data' ]] || { echo 'CAREER_AGENT_DATA_REPO must point to the private data repository'; exit 1; }
           test -n "$DATA_TOKEN" || { echo 'Missing CAREER_AGENT_DATA_TOKEN secret'; exit 1; }
-          test -f private-data/career-agent-private.enc || { echo 'Private repo must contain career-agent-private.enc'; exit 1; }
           if [[ "$OPERATION" == 'tailor_resume' ]]; then test -n "$JOB_REF" || { echo 'job_ref is required for resume tailoring'; exit 1; }; fi
+
+      - name: Register GitHub run with Cloudflare
+        env:
+          CLOUD_CONTROL_API_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          CAREER_AGENT_TASK_ID: ${{ inputs.request_id }}
+        run: python tools/report_cloud_status.py --status running --required
+
+      - name: Check out private encrypted data bundle
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CAREER_AGENT_DATA_REPO }}
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: true
+
+      - name: Verify encrypted bundle exists
+        run: test -s private-data/career-agent-private.enc || { echo 'Private repo must contain nonempty career-agent-private.enc'; exit 1; }
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -208,3 +211,103 @@ jobs:
           CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
           CAREER_AGENT_TASK_ID: ${{ inputs.request_id }}
         run: python tools/report_cloud_status.py --status cancelled --error 'GitHub Actions workflow was cancelled'
+
+  verify-runner:
+    if: ${{ inputs.operation == 'smoke_test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate configuration without displaying secrets
+        env:
+          DATA_REPO: ${{ vars.CAREER_AGENT_DATA_REPO }}
+          DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          PRIVATE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+          REPORT_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          REPORT_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DATA_REPO" == "anuroop258/autonomous-career-agent-private-data" ]] || { echo "Invalid CAREER_AGENT_DATA_REPO"; exit 1; }
+          for name in DATA_TOKEN PRIVATE_KEY REPORT_KEY REPORT_BASE; do
+            [[ -n "${!name}" ]] || { echo "Missing configuration: $name"; exit 1; }
+          done
+      - name: Diagnose private repository and Cloudflare access independently
+        env:
+          CAREER_AGENT_DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          CLOUD_CONTROL_API_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.error, urllib.parse, urllib.request, uuid
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          failures = []
+          # This endpoint requires Contents read access, as does private checkout.
+          req = urllib.request.Request(
+              "https://api.github.com/repos/anuroop258/autonomous-career-agent-private-data/git/ref/heads/main",
+              headers={"Authorization": "Bearer " + os.environ["CAREER_AGENT_DATA_TOKEN"],
+                       "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                       "User-Agent": "career-agent-smoke-test"})
+          try:
+              with opener.open(req, timeout=10) as response:
+                  value = json.loads(response.read(8192))
+                  assert response.status == 200 and value.get("object", {}).get("sha")
+              print("Private repository Contents read access verified")
+          except urllib.error.HTTPError as exc:
+              failures.append(f"CAREER_AGENT_DATA_TOKEN private repository probe: HTTP {exc.code}")
+          except Exception as exc:
+              failures.append(f"CAREER_AGENT_DATA_TOKEN probe failed ({type(exc).__name__})")
+          try:
+              base = os.environ["CLOUD_CONTROL_API_BASE"].rstrip("/")
+              parsed = urllib.parse.urlsplit(base)
+              assert parsed.scheme == "https" and parsed.hostname and parsed.path in ("", "/") and not (parsed.username or parsed.password or parsed.query or parsed.fragment), "Invalid HTTPS control origin"
+              req = urllib.request.Request(
+                  base + "/api/worker/control?task_id=smoke-" + uuid.uuid4().hex,
+                  headers={"X-API-Key": os.environ["CLOUD_CONTROL_API_KEY"], "User-Agent": "career-agent-smoke-test"})
+              try:
+                  with opener.open(req, timeout=10):
+                      failures.append("Control API returned an unexpected success for an absent synthetic task")
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404 and json.loads(exc.read(8192)).get("detail") == "Run not found":
+                      print("Authenticated control API and D1 lookup verified")
+                  else:
+                      failures.append(f"CLOUD_CONTROL_API_KEY control probe: HTTP {exc.code}")
+          except Exception as exc:
+              failures.append(f"Cloudflare control probe failed ({type(exc).__name__})")
+          for message in failures:
+              print(message)
+          if failures:
+              raise SystemExit("Secret access checks failed; no checkout, decryption or application execution was attempted")
+          PY
+      - name: Verify private repository read access
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CAREER_AGENT_DATA_REPO }}
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - name: Verify encrypted bundle exists without decrypting it
+        run: test -s private-data/career-agent-private.enc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Chromium for local-only smoke test
+        run: |
+          python -m pip install "playwright>=1.55"
+          python -m playwright install --with-deps chromium
+      - name: Verify Chromium without contacting a job portal
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page()
+              page.set_content("<title>CareerAgent smoke</title><input id=check>")
+              page.locator("#check").fill("verified")
+              assert page.locator("#check").input_value() == "verified"
+              browser.close()
+          print("Chromium and reversible form filling verified")
+          PY
