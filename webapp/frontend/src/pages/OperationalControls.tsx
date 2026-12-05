@@ -5,7 +5,7 @@ type Portal=typeof PORTALS[number];
 const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"LinkedIn",shine:"Shine",timesjobs:"TimesJobs",glassdoor:"Glassdoor"};
 type Task={task_id:string;portal:string;status:string;operation:string};
 type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean};
-type EventState={available:boolean;reason?:string;manual_enabled:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+type EventState={available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
 export const isLocalWorkspace=loopback;
@@ -58,6 +58,13 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  const c=event?.continuous;
  async function launchExactUrl(){
   if(opening.current||busy||!url.trim())return;
+  if(event?.owner_url_batch_enabled){
+   const urls=url.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+   if(urls.length>20){setErr("A batch supports at most 20 URLs.");return;}
+   if(!window.confirm("Queue these exact vacancies for cloud filling? Final submission remains disabled."))return;
+   opening.current=true;setBusy(true);setErr("");setMessage("");
+   try{const result=await jsonReq<{queued:number;results?:{status:string}[]}>("/api/owner/event",headers,{action:"enqueue_url_batch",urls,confirm_fill_only:true});setMessage(`${result.queued} URL(s) queued. Browser viewing is optional; inspect task outcomes below.`);await load();}catch(e){setErr(e instanceof Error?e.message:String(e));}finally{opening.current=false;setBusy(false);}return;
+  }
   const target=url.trim();
   if(!window.confirm("Verify and fill this exact vacancy in a private cloud browser? Final submission remains manual."))return;
   opening.current=true;setBusy(true);setErr("");setMessage("");
@@ -88,12 +95,12 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
  <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Apply by URL</h2><p>Paste a supported official Ashby, Lever or Greenhouse vacancy URL. CareerAgent verifies eligibility, opens the private cloud browser and fills the exact vacancy. Final submission remains manual.</p>
+ <h2>Apply by URL</h2><p>{event?.owner_url_batch_enabled?"Paste public HTTPS employer or ATS vacancies, one per line. Jobs enter the existing cloud queue in order. The browser viewer is optional. Final submission remains disabled.":"Legacy exact-URL fill preview: approved employer boards only. The broader URL queue is not enabled yet."}</p>
  <form onSubmit={e=>{e.preventDefault();void launchExactUrl();}}>
- <label>Exact application URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
- <button className="my-btn dark" disabled={busy||!url.trim()||c?.enabled===true}>{busy?"Opening private browser…":"Apply by URL (fill only)"}</button>
- {c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
- <p>Only approved employer boards are supported. Unsupported or previously uncertain vacancies are rejected explicitly; no fallback to a different job.</p>
+ <label>Exact application URL{event?.owner_url_batch_enabled?<textarea required rows={5} value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://employer.com/careers/job/123" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>:<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>}</label>
+ <button className="my-btn dark" disabled={busy||!url.trim()||(!event?.owner_url_batch_enabled&&c?.enabled===true)}>{busy?"Requesting…":event?.owner_url_batch_enabled?"Queue URLs (fill only)":"Apply by URL (fill only)"}</button>
+ {!event?.owner_url_batch_enabled&&c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
+ <p>Previously attempted and uncertain vacancies are protected against duplicate execution. Native portal links use their separate portal controls.</p>
  </form></section>
  <section className="reference-panel" style={{marginBottom:16}}>
  <h2>Individual portal runs</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
