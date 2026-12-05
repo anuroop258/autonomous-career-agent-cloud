@@ -236,6 +236,9 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   if code not in (200,201):raise RuntimeError('Encrypted state persistence unconfirmed; do not rerun task')
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
+ if result.get('status')=='UNKNOWN_OUTCOME' or result.get('applications_submitted')!=0:
+  visible_result(workspace_id,'action_required',required=bool(workspace_id))
+  raise RuntimeError('Provider outcome uncertain; reconciliation required')
  visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required',required=bool(workspace_id))
  if dispatch_id:
   if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
