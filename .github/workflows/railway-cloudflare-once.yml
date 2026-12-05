@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f5b6d323b46ab1fabb7550f455650772eff313c7
+          ref: a466cd320e59b73f457b8f5afcace9394d9b65e7
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -47,10 +47,10 @@ jobs:
               if code!=200 or ledger.get("mode")!="synthetic_validation_only": sys.exit("Ledger unavailable; nothing invoked")
               diagnostics=ledger.get("diagnostics",{})
               print("Runtime binding diagnostics:",json.dumps(diagnostics,sort_keys=True))
-              if diagnostics.get("revision")!="provider-bindings-v3": sys.exit("Production deployment is not current; no provider invoked")
+              if diagnostics.get("revision")!="provider-bindings-v4": sys.exit("Production deployment is not current; no provider invoked")
               if not diagnostics.get("enable_flag_exact_one"): sys.exit("Runtime enable flag is not exactly string 1; no provider invoked")
               if not diagnostics.get("railway_configured"): sys.exit("Runtime Railway bindings are incomplete; no provider invoked")
-              code,out=call("POST",{"provider":"railway","confirm_validation":True,"resume_pre_dispatch_request_id":"provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2"})
+              code,out=call("POST",{"provider":"railway","confirm_validation":True,"resume_synthetic_request_id":"provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2"})
               print("Cloudflare response HTTP",code)
               print("Validation result:",json.dumps({k:out.get(k) for k in ("provider","request_id","status","http_status","applications_enabled")}))
               if code!=200 or out.get("status")!="passed" or out.get("applications_enabled") is not False:
