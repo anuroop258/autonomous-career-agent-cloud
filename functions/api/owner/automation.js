@@ -1,4 +1,6 @@
 import {onRequestGet as readValidation, onRequestPost as executeValidation} from "../worker/provider-validation.js";
+import {portalReadiness} from "./portal.js";
+import {onRequestGet as getTaskStatus} from "../automation/status.js";
 import {findWorkflowRun} from "../../_lib/github.js";
 
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
@@ -14,9 +16,12 @@ function authorize(request,env) {
 }
 export async function onRequestGet({request,env}) {
   const denied=authorize(request,env); if(denied) return denied;
-  const upstream=await readValidation({env});
-  if(!upstream.ok) return reply({detail:"Provider validation ledger unavailable"},upstream.status);
-  const ledger=await upstream.json();
+  // Diagnostics are secondary; their availability must never block the operational UI.
+  let ledger={runs:[],diagnostics:null},validationAvailable=false;
+  try {
+    const upstream=await readValidation({env});
+    if(upstream.ok){ledger=await upstream.json();validationAvailable=true;}
+  } catch {}
   const configured={
     github:Boolean(env.GH_REPO_OWNER==="anuroop258" && env.GH_REPO_NAME==="autonomous-career-agent-cloud" && env.GH_DISPATCH_TOKEN),
     apify:Boolean(/^[A-Za-z0-9]{17}$/.test(env.APIFY_VALIDATION_ACTOR_ID||"") && env.APIFY_VALIDATION_TOKEN),
@@ -40,15 +45,16 @@ export async function onRequestGet({request,env}) {
   }
   let tasks=[],queueAvailable=false;
   try {
-    const result=await env.DB.prepare("SELECT t.task_id,t.portal,t.status,t.requested_at,t.updated_at,COALESCE(d.operation,'job_search') AS operation FROM tasks t LEFT JOIN task_details d ON d.task_id=t.task_id ORDER BY t.requested_at DESC LIMIT 20").all();
-    if(result.success) {
+    const response=await getTaskStatus({env});
+    if(response.ok){
+      const result=await response.json();
       queueAvailable=true;
-      tasks=(result.results||[]).map(t=>({task_id:t.task_id,portal:t.portal,status:t.status,requested_at:t.requested_at,updated_at:t.updated_at,operation:t.operation}));
+      tasks=(result.tasks||[]).slice(0,20).map(t=>({task_id:t.task_id,portal:t.portal,status:t.status,requested_at:t.requested_at,updated_at:t.updated_at,operation:t.operation}));
     }
   } catch {}
   return reply({mode:"validation_only",applications_enabled:false,validation_enabled:env.PROVIDER_VALIDATION_ENABLED==="1",utc_day:new Date().toISOString().slice(0,10),
-    providers:configured,runs,tasks,queue_available:queueAvailable,credits_measured:false,
-    automatic_scheduling_enabled:false});
+    providers:configured,runs,tasks,queue_available:queueAvailable,credits_measured:false,validation_available:validationAvailable,
+    automatic_scheduling_enabled:false,native_portals:portalReadiness(env)});
 }
 export async function onRequestPost({request,env}) {
   const denied=authorize(request,env); if(denied) return denied;

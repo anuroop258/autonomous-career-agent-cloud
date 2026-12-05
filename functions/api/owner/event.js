@@ -1,0 +1,58 @@
+import {handle} from "../../_lib/event_delivery_preview.js";
+const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const exact=(a,b)=>{if(!a)return false;let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0;};
+function authorize(request,env){
+ if(!env.AUTOMATION_PASSWORD)return reply({detail:"Owner access not configured"},503);
+ if(!exact(env.AUTOMATION_PASSWORD,request.headers.get("X-Automation-Password")||""))return reply({detail:"Incorrect automation password"},401);
+ return null;
+}
+async function gateway(request,env,body){
+ const url=new URL(request.url);
+ const req=new Request(url.origin+"/api/automation/event-preview",{method:body?"POST":"GET",headers:{"X-Event-Key":env.EVENT_OWNER_KEY||"","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+ return handle({request:req,env},"owner");
+}
+function configured(env){return env.EVENT_PREVIEW_ENABLED==="1"&&typeof env.EVENT_OWNER_KEY==="string"&&env.EVENT_OWNER_KEY.length>=32&&Boolean(env.DB);}
+export async function onRequestGet({request,env}){
+ const denied=authorize(request,env);if(denied)return denied;
+ if(!configured(env))return reply({available:false,reason:"Event worker and D1 queue are not enabled.",continuous:null,tasks:[],manual_enabled:false});
+ try{
+  const r=await gateway(request,env);
+  if(!r.ok)return reply({available:false,reason:"Event queue unavailable",continuous:null,tasks:[],manual_enabled:false});
+  const data=await r.json();
+  const tasks=(data.tasks||[]).map(t=>{
+   const p=JSON.parse(t.payload);
+   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.state,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at};
+  });
+  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1"});
+ }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
+}
+export async function onRequestPost({request,env}){
+ const denied=authorize(request,env);if(denied)return denied;
+ if(!configured(env))return reply({detail:"Event queue not configured"},503);
+ let b;try{b=await request.json();}catch{return reply({detail:"Invalid JSON"},400);}
+ if(!b||typeof b!=="object"||Array.isArray(b))return reply({detail:"Invalid request"},400);
+ if(b.action==="set_continuous"&&typeof b.enabled==="boolean"&&Object.keys(b).every(k=>["action","enabled"].includes(k))){
+  if(b.enabled&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Native and event workers require shared execution fencing before simultaneous enablement"},409);
+  return gateway(request,env,b);
+ }
+ if(b.action==="cancel"&&typeof b.task_id==="string"&&b.task_id.length<=100&&Object.keys(b).every(k=>["action","task_id"].includes(k)))return gateway(request,env,b);
+ if(b.action==="enqueue_manual"){
+  if(env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW!=="1")return reply({detail:"Manual exact-URL preview requires verified worker and shared history"},409);
+  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Native and event workers must not overlap"},409);
+  if(Object.keys(b).some(k=>!["action","url","title","company","profile_platform","owner_verified"].includes(k))||b.owner_verified!==true||!["naukri","indeed","linkedin"].includes(b.profile_platform)||typeof b.url!=="string"||typeof b.title!=="string"||typeof b.company!=="string")return reply({detail:"Exact URL, role, employer, profile and owner verification required"},400);
+  if(!b.title.trim()||!b.company.trim()||b.title.length>512||b.company.length>512||b.url.length>8192)return reply({detail:"Invalid vacancy metadata"},400);
+  // The original gateway verifies the approved HTTPS host and immutable target.
+  // Manual attestation is not claimed as independently verified discovery evidence.
+  let u;try{u=new URL(b.url);if(u.protocol!=="https:"||u.username||u.password||u.port||!u.pathname||b.url.trim()!==b.url)throw Error();}catch{return reply({detail:"Exact HTTPS vacancy URL required"},400);}
+  if(["creative hands hr","soul ai"].includes(b.company.trim().toLowerCase()))return reply({detail:"Employer excluded"},400);
+  const current=await gateway(request,env);
+  if(!current.ok)return reply({detail:"Event queue unavailable"},503);
+  const status=await current.json();
+  if(!status.continuous?.health?.some(h=>h.service==="worker"&&h.fresh&&h.state==="READY"))return reply({detail:"No verified ready event worker"},409);
+  const canonical=u.origin+u.pathname.replace(/\/$/,"")+u.search;
+  const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical))),x=>x.toString(16).padStart(2,"0")).join("");
+  const stamp=new Date().toISOString();
+  return gateway(request,env,{action:"enqueue",origin:"manual",job:{schema_version:1,source:"owner_attested",event_id:key,job_key:"owner_attested:"+key,title:b.title.trim(),company:b.company.trim(),job_url:b.url,target_url:b.url,profile_platform:b.profile_platform,first_seen_at:stamp,verified_at:stamp,eligible:true,verified:true}});
+ }
+ return reply({detail:"Unsupported action; no application submitted"},400);
+}

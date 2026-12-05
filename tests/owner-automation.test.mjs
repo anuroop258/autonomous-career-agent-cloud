@@ -13,7 +13,7 @@ test("owner status is sanitized and does not claim application readiness",async(
  const r=await onRequestGet({request:req("owner-secret"),env:env()});assert.equal(r.status,200);
  const data=await r.json();assert.equal(data.mode,"validation_only");assert.equal(data.applications_enabled,false);
  assert.equal(data.providers.railway,true);assert.equal(data.providers.apify,false);
- assert.equal(data.tasks[0].log_tail,undefined);assert.equal(data.runs[0].secret,undefined);
+ assert.equal(data.tasks.some(t=>t.log_tail!==undefined),false);assert.equal(data.runs[0].secret,undefined);
  for(const secret of ["owner-secret","internal-secret","github-secret","private log","private error"]) assert.equal(JSON.stringify(data).includes(secret),false);
  assert.equal(r.headers.get("Cache-Control"),"no-store");
 });

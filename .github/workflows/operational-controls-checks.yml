@@ -1,0 +1,30 @@
+name: Operational controls checks
+on:
+  pull_request:
+    paths:
+      - 'functions/**'
+      - 'migrations/01*.sql'
+      - 'webapp/frontend/src/pages/**'
+      - 'webapp/backend/main.py'
+      - 'tests/owner-*.test.mjs'
+      - '.github/workflows/operational-controls-checks.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exact original gateway integrity
+        run: echo 'f12b6f3887e071c695d10b858d5a35ee71b629dd026da155aa991ffcff1ea5a7  functions/_lib/event_delivery_preview.js' | sha256sum -c -
+      - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/owner-portal.test.mjs tests/owner-event.test.mjs tests/native-dispatch-fence.test.mjs tests/provider-validation.test.mjs
+      - run: npm ci && npm run build && npm run test:resume-match && npm run test:resume-review
+        working-directory: webapp/frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile webapp/backend/main.py
