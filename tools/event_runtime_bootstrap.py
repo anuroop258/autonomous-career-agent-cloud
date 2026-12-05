@@ -47,7 +47,34 @@ def api(url,method='GET',data=None,token=None,control=False):
   try:return e.code,json.loads(e.read(16384))
   except Exception:return e.code,{}
 
-def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
+def selection_blocked(row,exclusions,identity):
+ # Automatic selection must not repeatedly choose a previously recorded task.
+ # Explicit owner URL requests retain the controller's existing reconciliation rules.
+ aliases={posting_identity(row.get(k),identity) for k in ('job_url','target_url')}-{None}
+ for old in exclusions:
+  if row.get('job_key')==old.get('job_key'):return True
+  previous={posting_identity(old.get(k),identity) for k in ('job_url','target_url')}-{None}
+  if aliases & previous:return True
+  # Ashby UUIDs remain fenced even if an employer board alias changed.
+  if any(a[0]==b[0]=='ashby' and a[2]==b[2] for a in aliases for b in previous):return True
+ return False
+
+def safe_rejection(result):
+ # Only fixed controller diagnostics, never arbitrary remote response data.
+ known={
+ 'Native and fill-only lanes must not overlap','Continuous dispatch is active or requires reconciliation',
+ 'Legacy native lane is active; nothing launched','Uncertain execution requires reconciliation; no provider invoked',
+ 'Shared history unavailable; no provider invoked','No accepted workspace request',
+ 'Visible execution requires a verified candidate','Candidate does not match owner-selected URL',
+ 'Workspace no longer available','Visible workspace already reserved','Workspace preflight unavailable',
+ 'Drain existing event work before a one-off candidate','Existing task requires reconciliation; no duplicate or uncertain retry',
+ 'Verified candidate was rejected by the original gateway','Provider acknowledgement unavailable; do not retry automatically',
+ 'Provider did not acknowledge a completed task; do not retry automatically'
+ }
+ detail=result.get('detail')
+ return detail if isinstance(detail,str) and detail in known else 'Unclassified controller rejection'
+
+def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusions=()):
  from cryptography.fernet import Fernet
  with tempfile.TemporaryDirectory(prefix='career-verified-role-') as tmp:
   root=Path(tmp)
@@ -69,7 +96,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   matcher=JDMatcher(root)
   import re
-  stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0)
+  stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0,prior_event_task=0)
   for b in cfg['boards']:
    if wanted and (b['provider'],b['board'])!=wanted[:2]:continue
    try:rows=parse(b['provider'],b['board'],b['company'],fetch_json(endpoint(b['provider'],b['board'])),set(b['approved_hosts']))
@@ -77,6 +104,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
     if wanted and (posting_identity(row['job_url'],identity)!=wanted or posting_identity(row['target_url'],identity)!=wanted):continue
+    if visible and not wanted and selection_blocked(row,exclusions,identity):stats['prior_event_task']+=1;continue
     if visible and any(i in str(row.get('target_url','')).lower() for i in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2','41af4efa-a550-484e-afde-a9f5f3807eca')):continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
@@ -108,8 +136,13 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if job_url and (not workspace_id or dispatch_id):raise ValueError('Exact URL requires owner workspace')
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
  control=os.environ['CLOUD_CONTROL_API_KEY']
- code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
+ need_selection=bool(workspace_id and not job_url)
+ code,ready=api(ORIGIN+'/api/worker/event-runtime'+('?selection=1' if need_selection else ''),token=control,control=True)
+ exclusions=ready.pop('selection_exclusions',None)
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
+ if need_selection and code==200 and (not isinstance(exclusions,list) or len(exclusions)>10000 or any(not isinstance(x,dict) or not isinstance(x.get('job_key'),str) for x in exclusions)):
+  print('SELECTION_HISTORY_UNAVAILABLE_NO_EXECUTION');raise RuntimeError('Authoritative selection history missing')
+ exclusions=exclusions or []
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
  bundle_path=private_dir/'career-agent-private.enc';original=bundle_path.read_bytes()
  if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
@@ -120,7 +153,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   if workspace_id:raise RuntimeError('Visible workspace cannot consume an existing queue')
   print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
  else:
-  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id),job_url)
+  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id),job_url,exclusions)
   print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate and not ready.get('queued_tasks',0):
   print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');visible_result(workspace_id,'no_eligible_vacancy');return 0 if workspace_id else 2
@@ -128,7 +161,9 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
- if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
+ if code!=200:
+  print('BOUNDED_CONTROLLER_REJECTION',code,safe_rejection(result))
+  raise RuntimeError('Acknowledgement uncertain; do not retry execution')
  updated=result.get('private_bundle')
  if updated:
   from verify_private_state import verify
