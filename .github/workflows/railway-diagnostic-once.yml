@@ -1,4 +1,4 @@
-name: Visible browser production read-only smoke
+name: Authenticated visible dispatch production diagnostic
 on:
   push:
     branches: [verify/railway-diagnostic-20261205]
@@ -6,48 +6,36 @@ on:
 permissions:
   contents: read
 jobs:
-  smoke:
+  diagnostic:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Verify deployed routes and read-only queue without opening browser or dispatching
+      - name: Check production compatibility and invoke exactly one diagnostic-only workflow
         env:
           CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
         run: |
           python - <<'PY'
-          import os,urllib.request,urllib.error,json,time
+          import os,json,urllib.request,urllib.error,time
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs):return None
           opener=urllib.request.build_opener(NoRedirect())
-          site='https://autonomous-career-agent-cloud.pages.dev'
-          runner='https://autonomous-career-agent-private-data-production.up.railway.app'
-          def request(url,body=None,headers=None):
-              req=urllib.request.Request(url,headers={'User-Agent':'CareerAgent-production-smoke',**(headers or {}),'Content-Type':'application/json'},data=None if body is None else json.dumps(body).encode())
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/visible-dispatch-diagnostic'
+          def call(body=None):
+              req=urllib.request.Request(url,headers={'X-API-Key':os.environ['CONTROL_KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-dispatch-diagnostic'},data=None if body is None else json.dumps(body).encode())
               try:
-                  with opener.open(req,timeout=45) as r:return r.status,r.read(500000)
-              except urllib.error.HTTPError as e:return e.code,e.read(2000)
-          for attempt in range(6):
-              checks={}
-              for name,url,body in [
-                  ('owner_launch_denied',site+'/api/owner/browser-workspace',{'portal':'blank'}),
-                  ('dispatch_denied',site+'/api/owner/visible-fill-dispatch',{'workspace_id':'0'*32}),
-                  ('state_store_denied',site+'/api/owner/browser-session-store',{'portal':'naukri','action':'load'}),
-                  ('worker_availability_denied',runner+'/workspace/available',{'workspace_id':'0'*32}),
-                  ('worker_state_denied',runner+'/workspace/state',None),
-                  ('worker_ticket_denied',runner+'/workspace/ticket',{'portal':'blank'})]:
-                  code,_=request(url,body);checks[name]=code
-              if all(v==401 for v in checks.values()):break
-              time.sleep(6)
-          print('PRODUCTION_AUTH_CHECKS',json.dumps(checks))
-          assert all(v==401 for v in checks.values())
-          code,raw=request(runner+'/health')
-          assert code==200 and json.loads(raw).get('engine_present') is True
-          code,raw=request(site+'/api/worker/event-runtime?audit=1',headers={'X-API-Key':os.environ['CONTROL_KEY']})
-          assert code==200
-          d=json.loads(raw)
-          assert d['mode']=='read_only_reconciliation' and d['applications_enabled'] is False
-          print('PRODUCTION_LEDGER',json.dumps({'counts':d['counts'],'applications_enabled':False,'mode':d['mode'],'apify_configured':d.get('apify_build_configured'),'actual_browser_launched':False,'application_dispatched':False}))
-          code,raw=request(runner+'/workspace/')
-          assert code==200 and b'Fill next eligible vacancy' in raw and b'Save login' in raw
-          print('PRODUCTION_WORKSPACE_UI',json.dumps({'fill_button_present':True,'save_login_present':True,'interactive_session_not_opened':True}))
+                  with opener.open(req,timeout=30) as r:return r.status,json.loads(r.read(16000))
+              except urllib.error.HTTPError as e:
+                  try:return e.code,json.loads(e.read(16000))
+                  except Exception:return e.code,{}
+          for attempt in range(12):
+              code,d=call()
+              if code==200 and d.get('mode')=='diagnostic_only':break
+              if code in (401,403):raise SystemExit('Diagnostic access denied')
+              time.sleep(8)
+          else:raise SystemExit('Diagnostic route not deployed')
+          print('VISIBLE_DISPATCH_PREFLIGHT',json.dumps(d))
+          assert d.get('workflow_status')==200,'GitHub workflow not accessible'
+          code,d=call({'confirm_diagnostic':True})
+          print('VISIBLE_DISPATCH_DIAGNOSTIC',code,json.dumps(d))
+          assert code==202 and d.get('accepted') is True and d.get('applications_enabled') is False
           PY
