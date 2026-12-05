@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import {onRequestGet,onRequestPost} from "../functions/api/owner/event.js";
+import {handle} from "../functions/_lib/event_delivery_preview.js";
+const owner="owner-secret";
+function fixture(){
+ const db=new DatabaseSync(":memory:");
+ for(const file of ["014_event_delivery_preview","015_event_recovery","016_event_checkpoint_resume","017_event_automation_control","018_event_reverification_health"]) db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
+ const env={AUTOMATION_PASSWORD:owner,EVENT_OWNER_KEY:"o".repeat(40),EVENT_WORKER_KEY:"w".repeat(40),EVENT_PREVIEW_ENABLED:"1",EVENT_APPROVED_HOSTS:"jobs.example.com",DB:{prepare:sql=>wrap(sql),batch:async xs=>{db.exec("BEGIN");try{for(const x of xs)await x.run();db.exec("COMMIT")}catch(e){db.exec("ROLLBACK");throw e}}}};
+ const call=(b,k=owner)=>{const request=new Request("https://example.test/api/owner/event",{method:b?"POST":"GET",headers:{"X-Automation-Password":k,"Content-Type":"application/json"},body:b?JSON.stringify(b):undefined});return b?onRequestPost({request,env}):onRequestGet({request,env});};
+ const worker=b=>handle({env,request:new Request("https://example.test/api/worker/event-preview",{method:"POST",headers:{"X-Event-Key":env.EVENT_WORKER_KEY},body:JSON.stringify(b)})},"worker");
+ return {db,env,call,worker};
+}
+test("owner password protects every event operation and disabled gateway is explicit",async()=>{
+ const f=fixture();assert.equal((await f.call(null,"bad")).status,401);
+ assert.equal((await f.call({action:"set_continuous",enabled:true},"bad")).status,401);
+ f.env.EVENT_PREVIEW_ENABLED="0";assert.equal((await (await f.call()).json()).available,false);
+ assert.equal((await f.call({action:"set_continuous",enabled:true})).status,503);
+});
+test("continuous switch is persistent, independent from worker readiness, stop is explicit",async()=>{
+ const f=fixture();assert.equal((await (await f.call()).json()).continuous.enabled,false);
+ assert.equal((await f.call({action:"set_continuous",enabled:true})).status,200);
+ const c=(await (await f.call()).json()).continuous;assert.equal(c.enabled,true);assert.equal(c.operational,false);
+ await f.call({action:"set_continuous",enabled:false});assert.equal((await (await f.call()).json()).continuous.enabled,false);
+});
+test("manual direct URL locked by default and gated by worker, owner, approved host",async()=>{
+ const f=fixture();const b={action:"enqueue_manual",url:"https://jobs.example.com/role?id=1",company:"Fixture",title:"Engineer",profile_platform:"naukri",owner_verified:true};
+ assert.equal((await f.call(b)).status,409);f.env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW="1";
+ assert.equal((await f.call(b)).status,409);
+ await f.worker({action:"service_health",state:"READY",detail:"synthetic ready"});
+ assert.equal((await f.call({...b,owner_verified:false})).status,400);
+ assert.equal((await f.call({...b,url:"https://bad.example/role"})).status,400);
+ assert.equal((await f.call(b)).status,202);
+ const r=(await (await f.call()).json()).tasks[0];assert.equal(r.target_url,b.url);assert.equal(r.origin,"manual");assert.equal(r.state,"QUEUED");
+ assert.equal(r.payload,undefined);assert.equal(r.lease,undefined);
+ await f.call({action:"set_continuous",enabled:false});assert.equal((await (await f.call()).json()).tasks[0].state,"QUEUED");
+ assert.equal((await f.call({action:"cancel",task_id:r.task_id})).status,200);
+});
+test("native and event enablement cannot overlap; no arbitrary worker actions",async()=>{
+ const f=fixture();f.env.OWNER_NATIVE_PORTAL_RUNS_ENABLED="1";
+ assert.equal((await f.call({action:"set_continuous",enabled:true})).status,409);
+ assert.equal((await f.call({action:"claim",worker:"attacker"})).status,400);
+});

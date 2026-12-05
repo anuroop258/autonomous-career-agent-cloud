@@ -1,6 +1,8 @@
 const PORTALS = new Set(["naukri", "indeed", "linkedin", "shine", "timesjobs", "glassdoor"]);
 const now = () => new Date().toISOString();
 export async function onRequestPost({ request, env }) {
+  // Until a shared native/event fence is deployed, never launch the legacy submission-capable runner alongside the V7 event worker.
+  if (env.EVENT_PREVIEW_ENABLED === "1") return Response.json({detail:"Native cloud runs are paused while the event preview gateway is enabled; shared fencing is pending."},{status:409});
   if (!env.DB || !env.GH_DISPATCH_TOKEN || !env.GH_REPO_OWNER || !env.GH_REPO_NAME) {
     return Response.json({ detail: "Cloud automation is not configured. Check the D1 binding, GH_DISPATCH_TOKEN, GH_REPO_OWNER and GH_REPO_NAME in Cloudflare Production settings." }, { status: 503 });
   }

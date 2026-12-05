@@ -10,7 +10,7 @@ function auth(request,env){
 }
 export function portalReadiness(env){
  const approved=new Set(String(env.OWNER_VERIFIED_PORTALS||"").split(",").map(p=>p.trim().toLowerCase()));
- return Object.fromEntries([...portals].map(p=>[p,env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1"&&approved.has(p)]));
+ return Object.fromEntries([...portals].map(p=>[p,env.EVENT_PREVIEW_ENABLED!=="1"&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1"&&approved.has(p)]));
 }
 export async function onRequestPost({request,env}){
  const denied=auth(request,env);if(denied)return denied;

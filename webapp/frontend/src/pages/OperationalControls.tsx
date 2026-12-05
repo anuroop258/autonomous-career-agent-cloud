@@ -1,0 +1,95 @@
+import {useEffect,useState} from "react";
+import {ErrorBanner,StatusBadge} from "../components/ui";
+const PORTALS=["naukri","indeed","linkedin","shine","timesjobs","glassdoor"] as const;
+type Portal=typeof PORTALS[number];
+const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"LinkedIn",shine:"Shine",timesjobs:"TimesJobs",glassdoor:"Glassdoor"};
+type Task={task_id:string;portal:string;status:string;operation:string};
+type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean};
+type EventState={available:boolean;reason?:string;manual_enabled:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+const active=(s:string)=>["queued","running","stopping"].includes(s);
+const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
+export const isLocalWorkspace=loopback;
+const localUrl="http://127.0.0.1:8001";
+async function jsonReq<T>(url:string,headers:Record<string,string>,body?:unknown):Promise<T>{
+ const r=await fetch(url,{method:body===undefined?"GET":"POST",headers:{"Content-Type":"application/json",...headers},cache:"no-store",credentials:"omit",redirect:"error",body:body===undefined?undefined:JSON.stringify(body)});
+ let v;try{v=await r.json()}catch{throw Error("Endpoint not available in this deployment");}
+ if(!r.ok)throw Error(v.detail||v.error||`HTTP ${r.status}`);
+ return v as T;
+}
+export default function OperationalControls({password,tasks,native,refresh}:{password:string;tasks:Task[];native:Partial<Record<Portal,boolean>>;refresh:()=>Promise<void>}){
+ const [event,setEvent]=useState<EventState|null>(null),[err,setErr]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
+ const [url,setUrl]=useState(""),[title,setTitle]=useState(""),[company,setCompany]=useState(""),[profile,setProfile]=useState<"naukri"|"indeed"|"linkedin">("naukri"),[verified,setVerified]=useState(false);
+ const [maxJobs,setMaxJobs]=useState(1);
+ const headers={"X-Automation-Password":password};
+ async function load(){try{setEvent(await jsonReq<EventState>("/api/owner/event",headers));}catch(e){setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}}
+ useEffect(()=>{void load();const id=window.setInterval(()=>{if(!document.hidden)void load();},15000);return()=>window.clearInterval(id);},[password]);
+ async function act(path:string,body:unknown){
+  setBusy(true);setErr("");setMessage("");
+  try{const result=await jsonReq<{task_id?:string;state?:string;status?:string;enabled?:boolean}>(path,headers,body);
+   setMessage(result.task_id?`Request recorded: ${result.state||result.status||"accepted"}`:result.enabled!==undefined?`Continuous preview ${result.enabled?"requested ON":"OFF"}`:"Request accepted; refresh for outcome");
+   await load();await refresh();
+  }catch(e){setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+ }
+ const c=event?.continuous;
+ const workerReady=c?.health?.some(h=>h.service==="worker"&&h.fresh&&h.state==="READY")===true;
+ const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state))||[];
+ return <>
+ {err&&<ErrorBanner message={err}/>}
+ {message&&<p role="status">{message}</p>}
+ <section className="reference-panel" style={{marginBottom:16}}>
+ <h2>Continuous cloud automation</h2><p>Official employer feeds and authorized Gmail alerts → verified exact vacancy → existing eligibility matcher → event queue → ATS fill-only runner.</p>
+ <p><StatusBadge status={!event?.available?"Not ready":c?.operational?"Running":c?.enabled?"ON requested — worker not ready":"Stopped"}/></p>
+ <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+ <button className="my-btn dark" disabled={busy||!event?.available||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous fill-only discovery? Final submission remains disabled."))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
+ <button className="my-btn" disabled={busy||!event?.available||!c?.enabled} onClick={()=>void act("/api/owner/event",{action:"set_continuous",enabled:false})}>Stop cloud automation</button>
+ </div>
+ <p>{event?.reason||"Stop pauses continuous work only; manual portal tasks remain separate."}</p>
+ {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
+ </section>
+ <section className="reference-panel" style={{marginBottom:16}}>
+ <h2>Run a specific job URL</h2><p>Independent exact-URL fill-only queue. Manually supplied vacancies require your verification; automatically discovered vacancies use the existing official-feed verifier.</p>
+ <form onSubmit={e=>{e.preventDefault();if(window.confirm("Queue this exact vacancy for fill-only review? The worker may enter personal data and upload a resume but must not submit."))void act("/api/owner/event",{action:"enqueue_manual",url,title,company,profile_platform:profile,owner_verified:verified});}}>
+ <label>Exact application URL<input required type="url" value={url} onChange={e=>{setUrl(e.target.value);setVerified(false)}} placeholder="https://…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
+ <div className="panel-grid"><label>Role<input required value={title} onChange={e=>{setTitle(e.target.value);setVerified(false)}} style={{display:"block",width:"100%",padding:8}}/></label><label>Company<input required value={company} onChange={e=>{setCompany(e.target.value);setVerified(false)}} style={{display:"block",width:"100%",padding:8}}/></label></div>
+ <p><label>Profile <select value={profile} onChange={e=>{setProfile(e.target.value as typeof profile);setVerified(false)}}><option value="naukri">Naukri</option><option value="indeed">Indeed</option><option value="linkedin">LinkedIn</option></select></label></p>
+ <p><label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> I verified the exact vacancy is open, eligible, and not already applied to.</label></p>
+ <button className="my-btn dark" disabled={busy||!event?.available||!event.manual_enabled||!workerReady||!verified}>Run exact URL</button>
+ {(!event?.manual_enabled||!workerReady)&&<p>Locked until exact-URL worker and shared application history are ready.</p>}
+ </form></section>
+ <section className="reference-panel" style={{marginBottom:16}}>
+ <h2>Individual portal runs</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
+ <label>Cloud limit per run <select value={maxJobs} onChange={e=>setMaxJobs(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>
+ <div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Portal</th><th>Cloud status</th><th>Cloud Start / Stop</th><th>Local manual</th><th>Browser session</th></tr></thead><tbody>
+ {PORTALS.map(p=>{const task=tasks.find(t=>t.portal===p&&active(t.status));return <tr key={p}><td>{titles[p]}</td><td>{task?.status||(native[p]?"Ready for owner-approved start":"Not verified")}</td>
+ <td><div style={{display:"flex",gap:6}}><button className="my-btn dark" disabled={busy||!native[p]||tasks.some(t=>active(t.status))} onClick={()=>{if(window.confirm(`Start the existing ${titles[p]} cloud runner for up to ${maxJobs} job(s)? This may submit real applications.`))void act("/api/owner/portal",{action:"start",portal:p,max_jobs:maxJobs,confirm_submission:true});}}>Start</button><button className="my-btn" disabled={busy||!task||task.status==="stopping"} onClick={()=>{if(task&&window.confirm(`Stop only ${titles[p]}?`))void act("/api/owner/portal",{action:"stop",portal:p,task_id:task.task_id});}}>Stop</button></div></td>
+ <td><a href={localUrl+"/#/recruiters"} target="_blank" rel="noreferrer">Local Start / Stop</a></td><td><a href={localUrl+"/#/recruiters"} target="_blank" rel="noreferrer">Open / capture locally</a></td></tr>})}
+ </tbody></table></div>
+ <p>Local controls require the updated FastAPI service on your laptop. No public CDP or browser credentials are exposed.</p>
+ </section>
+ <section className="reference-panel" style={{marginBottom:16}}><h2>Action required</h2>
+ {actionRequired.length===0?<p>{event?.available?"No event task needs review.":"Event queue not connected."}</p>:actionRequired.map(t=><article key={t.task_id}><strong>{t.title} — {t.company}</strong><p>{t.outcome||t.state}. Do not restart an uncertain submission. Use the private intervention console when configured; opening the vacancy is not same-tab continuation.</p>{/^https:\/\//.test(t.target_url)&&<a href={t.target_url} target="_blank" rel="noreferrer">Review vacancy</a>}</article>)}
+ <p>Live same-tab CAPTCHA/OTP continuation requires a persistent private browser host and is not available on the temporary GitHub runner.</p></section>
+ <section className="reference-panel" style={{marginBottom:16}}><h2>Exact-URL execution history</h2>
+ {!event?.available?<p>Event queue not connected.</p>:event.tasks.length===0?<p>No event tasks recorded.</p>:<div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Vacancy</th><th>Origin</th><th>State</th><th>Outcome</th><th>Action</th></tr></thead><tbody>{event.tasks.map(t=><tr key={t.task_id}><td>{t.title} — {t.company}</td><td>{t.origin}</td><td>{t.state}</td><td>{t.outcome||"—"}</td><td>{["QUEUED","CLAIMED"].includes(t.state)&&!t.stop_requested?<button className="my-btn" disabled={busy} onClick={()=>void act("/api/owner/event",{action:"cancel",task_id:t.task_id})}>Stop</button>:"—"}</td></tr>)}</tbody></table></div>}
+ </section>
+ </>;
+}
+type LocalState={runs?:Record<string,{status:string;human_verification?:boolean}>;portals?:string[]};
+type CDP=Record<string,{connected:boolean;port:number}>;
+export function LocalAutomation(){
+ const [key,setKey]=useState(""),[status,setStatus]=useState<LocalState|null>(null),[cdp,setCDP]=useState<CDP|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
+ const base=window.location.port==="8001"?"":localUrl;
+ const headers=key?{"X-API-Key":key}:{};
+ async function refresh(){try{const [s,c]=await Promise.all([jsonReq<LocalState>(base+"/api/automation/status",headers),jsonReq<CDP>(base+"/api/cdp/status",headers)]);setStatus(s);setCDP(c);setError("");}catch(e){setStatus(null);setCDP(null);setError(e instanceof Error?e.message:String(e));}}
+ async function action(p:Portal,what:"start"|"stop"|"launch"|"capture"|"continue"){
+  if(what==="start"&&!window.confirm(`Start your existing local ${titles[p]} engine? It may submit applications according to local configuration.`))return;
+  if(what==="capture"&&!window.confirm("Capture this signed-in session and encrypt locally using your existing private-bundle key? Cloud import is a separate step."))return;
+  const endpoint=what==="continue"?"/api/automation/indeed/continue":`/api/local/${what==="launch"||what==="capture"?"browser":"automation"}/${what}/${p}`;
+  setBusy(true);setError("");setMessage("");try{await jsonReq(base+endpoint,headers,{});setMessage(what==="capture"?"Encrypted locally; cloud import pending.":`${titles[p]} ${what} request succeeded.`);await refresh();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+ }
+ return <div className="reference-page"><h1>Local manual automation</h1><p>Uses your original local Chrome CDP and FastAPI processes. No cloud actions are sent from this page.</p>
+ <label>Local API key (if configured) <input type="password" autoComplete="off" value={key} onChange={e=>{setKey(e.target.value);setStatus(null);setCDP(null)}}/></label><button className="my-btn" onClick={()=>void refresh()} disabled={busy}>Connect / refresh</button>
+ {error&&<ErrorBanner message={error}/>}<p role="status">{message}</p>
+ <section className="reference-panel"><table className="my-table"><thead><tr><th>Portal</th><th>Local process</th><th>Browser</th><th>Controls</th></tr></thead><tbody>{PORTALS.map(p=>{const running=active(status?.runs?.[p]?.status||"");return <tr key={p}><td>{titles[p]}</td><td>{status?.runs?.[p]?.status||"—"}</td><td>{cdp?.[p]?.connected?"CDP connected":"Not connected"}</td><td><div style={{display:"flex",gap:5,flexWrap:"wrap"}}><button className="my-btn" disabled={busy||!status} onClick={()=>void action(p,"launch")}>Open browser</button><button className="my-btn dark" disabled={busy||!status||running||!cdp?.[p]?.connected} onClick={()=>void action(p,"start")}>Start</button><button className="my-btn" disabled={busy||!running} onClick={()=>void action(p,"stop")}>Stop</button><button className="my-btn" disabled={busy||!status||running||!cdp?.[p]?.connected} onClick={()=>void action(p,"capture")}>Capture session</button>{p==="indeed"&&status?.runs?.indeed?.human_verification&&<button className="my-btn" disabled={busy} onClick={()=>void action(p,"continue")}>Continue verification</button>}</div></td></tr>})}</tbody></table></section>
+ <p>Login in the actual local browser. Captures are encrypted on this PC; a saved cookie is not proof that a cloud session works.</p><a href="https://autonomous-career-agent-cloud.pages.dev/#/recruiters">Open cloud workspace</a></div>;
+}
