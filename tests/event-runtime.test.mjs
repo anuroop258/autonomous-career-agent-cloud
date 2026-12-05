@@ -36,3 +36,14 @@ test('an uncertain or previously launched task cannot be automatically restarted
  }
  assert.equal(calls,0);
 });
+test('a fenced outcome blocks Apify as well as Railway before credentials or state are transmitted',async(t)=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected provider request')});
+ const e={...env(),APIFY_VALIDATION_ACTOR_ID:'uFv1CFicBraDkLqIs',APIFY_VALIDATION_TOKEN:'private-fixture-token',APIFY_RUNNER_BUILD:'0.0.3'};
+ e.DB={prepare(sql){return {async first(){return {n:sql.includes("state='UNKNOWN_OUTCOME'")?1:0}}}}};
+ for(const provider of ['railway','apify']){
+  const body={provider,operation:'fill_only',confirm_fill_only:true,private_bundle:'encrypted-fixture',bundle_key:'a'.repeat(43)+'='};
+  const r=await onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:JSON.stringify(body)})});
+  assert.equal(r.status,409);
+ }
+ assert.equal(calls,0);
+});

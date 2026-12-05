@@ -7,10 +7,37 @@ function runtime(env){
  if(url.protocol!=='https:'||!/^[-a-z0-9]+\.up\.railway\.app$/.test(url.hostname)||url.port||url.username||url.password||url.pathname!=='/'||url.search||url.hash||String(env.RAILWAY_RUNNER_API_KEY||'').length<32)throw Error('Railway runtime configuration is not ready');
  return url.origin;
 }
-export async function onRequestGet({env}){
+function apifyConfig(env){
+ const actor=env.APIFY_VALIDATION_ACTOR_ID;
+ if(actor!=='uFv1CFicBraDkLqIs'||!env.APIFY_VALIDATION_TOKEN||env.APIFY_RUNNER_BUILD!=='0.0.3')throw Error('Private Actor credentials or pinned build not ready');
+ return {actor,key:env.APIFY_VALIDATION_TOKEN,build:env.APIFY_RUNNER_BUILD};
+}
+async function runApify(env,packet){
+ const c=apifyConfig(env),headers={Authorization:'Bearer '+c.key,'Content-Type':'application/json','User-Agent':'CareerAgent-Bounded-Control/1.0'};
+ const q=new URLSearchParams({build:c.build,timeout:'180',memory:'1024',maxTotalChargeUsd:'0.10',restartOnError:'false',forcePermissionLevel:'LIMITED_PERMISSIONS',waitForFinish:'180'});
+ const response=await fetch('https://api.apify.com/v2/actors/'+c.actor+'/runs?'+q,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(195000),headers,body:JSON.stringify({packet})});
+ if(!response.ok)return response;
+ const run=(await response.json()).data;
+ if(!run||run.status!=='SUCCEEDED'||!(/^[A-Za-z0-9]{17}$/).test(run.defaultDatasetId||'')||!(/^[A-Za-z0-9]{17}$/).test(run.defaultKeyValueStoreId||''))return reply({status:'UNKNOWN_OUTCOME'},502);
+ const summary=await fetch('https://api.apify.com/v2/datasets/'+run.defaultDatasetId+'/items?format=json&clean=true&limit=2',{headers,redirect:'manual',signal:AbortSignal.timeout(15000)});
+ if(!summary.ok)return reply({status:'UNKNOWN_OUTCOME'},502);
+ const rows=await summary.json();if(!Array.isArray(rows)||rows.length!==1)return reply({status:'UNKNOWN_OUTCOME'},502);
+ const state=await fetch('https://api.apify.com/v2/key-value-stores/'+run.defaultKeyValueStoreId+'/records/ENCRYPTED_PRIVATE_STATE',{headers,redirect:'manual',signal:AbortSignal.timeout(15000)});
+ let ciphertext=null;if(state.ok){ciphertext=await state.text();if(ciphertext.length>8000000)throw Error('state limit');}else if(state.status!==404)throw Error('private state unavailable');
+ return reply({...rows[0],private_bundle:ciphertext});
+}
+export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
   const origin=runtime(env);
+  const query=new URL(request?.url||'https://autonomous-career-agent-cloud.pages.dev');
+  if(query.searchParams.get('provider')==='apify'){
+   const c=apifyConfig(env);
+   const info=await fetch('https://api.apify.com/v2/actors/'+c.actor,{headers:{Authorization:'Bearer '+c.key,'User-Agent':'CareerAgent-Bounded-Control/1.0'},redirect:'manual',signal:AbortSignal.timeout(15000)});
+   const actor=info.ok?(await info.json()).data:null;
+   const privateActor=actor?.id===c.actor&&actor?.isPublic===false;
+   return reply({ready:privateActor,provider:'apify',private_actor:privateActor,build:c.build,applications_enabled:false,scope:'credentials_only; execution remains fenced separately'},privateActor?200:503);
+  }
   stage='railway_health';
   const response=await fetch(origin+'/health',{redirect:'manual',signal:AbortSignal.timeout(60000)});
   const data=response.ok?await response.json():null;
@@ -31,7 +58,9 @@ export async function onRequestPost({request,env}){
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Native and fill-only lanes must not overlap'},409);
  const text=await request.text();if(text.length>8500000)return reply({detail:'State limit'},413);
  let body;try{body=JSON.parse(text);}catch{return reply({detail:'Invalid JSON'},400);}
- if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
+ if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
+ const provider=body.provider||'railway';if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
+ if(provider==='apify'){try{apifyConfig(env);}catch{return reply({detail:'Private Actor is not configured'},503);}}
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
@@ -54,7 +83,8 @@ export async function onRequestPost({request,env}){
  const history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
-  const response=await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results})});
+  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results};
+  const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}
    const safe=v=>typeof v==='string'&&/^[A-Za-z_]{1,80}$/.test(v)?v:null;
