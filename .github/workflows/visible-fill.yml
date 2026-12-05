@@ -13,6 +13,11 @@ on:
         default: 'false'
         type: choice
         options: ['false','true']
+      job_url:
+        description: Optional exact official ATS job URL
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -51,9 +56,10 @@ jobs:
           CAREER_AGENT_DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
           CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
           WORKSPACE_ID: ${{ inputs.workspace_id }}
+          JOB_URL: ${{ inputs.job_url }}
         run: |
           python -c "import os,re; assert re.fullmatch(r'[a-f0-9]{32}',os.environ['WORKSPACE_ID'])"
-          python tools/event_runtime_bootstrap.py --private-dir private-data --workspace-id "$WORKSPACE_ID"
+          python tools/event_runtime_bootstrap.py --private-dir private-data --workspace-id "$WORKSPACE_ID" --job-url "$JOB_URL"
       - name: Record failure if execution did not reach result callback
         if: failure()
         env:
