@@ -5,7 +5,7 @@ type Portal=typeof PORTALS[number];
 const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"LinkedIn",shine:"Shine",timesjobs:"TimesJobs",glassdoor:"Glassdoor"};
 type Task={task_id:string;portal:string;status:string;operation:string};
 type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean};
-type EventState={available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+type EventState={submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
 export const isLocalWorkspace=loopback;
@@ -21,6 +21,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  const [url,setUrl]=useState("");
  const opening=useRef(false);
  const [maxJobs,setMaxJobs]=useState(1);
+ const [submissionCap,setSubmissionCap]=useState(1);
  const headers={"X-Automation-Password":password};
  async function load(){try{setEvent(await jsonReq<EventState>("/api/owner/event",headers));}catch(e){setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}}
  useEffect(()=>{void load();const id=window.setInterval(()=>{if(!document.hidden)void load();},5000);return()=>window.clearInterval(id);},[password]);
@@ -84,12 +85,13 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {err&&<ErrorBanner message={err}/>}
  {message&&<p role="status">{message}</p>}
  <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Continuous cloud automation</h2><p>Official employer feeds and authorized Gmail alerts → verified exact vacancy → existing eligibility matcher → event queue → ATS fill-only runner.</p>
+ <h2>Continuous cloud automation</h2><p>Official employer feeds and authorized Gmail alerts → verified exact vacancy → existing eligibility matcher → event queue → original ATS runner. Submission follows the explicit policy below.</p>
  <p><StatusBadge status={!event?.available?"Not ready":c?.operational?"Running":c?.enabled?"ON requested — worker not ready":"Stopped"}/></p>
  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
- <button className="my-btn dark" disabled={busy||!event?.available||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous fill-only discovery? Final submission remains disabled."))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
+ <button className="my-btn dark" disabled={busy||!event?.available||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous discovery and execution using the current submission policy?"))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
  <button className="my-btn" disabled={busy||!event?.available||!c?.enabled} onClick={()=>void act("/api/owner/event",{action:"set_continuous",enabled:false})}>Stop cloud automation</button>
  </div>
+ {event?.submission?.available&&<div style={{marginTop:12}}><strong>Verified automatic submission</strong><p>{event.submission.enabled?"Enabled":"Disabled"} — independently verified Ashby, Lever and Greenhouse jobs only. Requires a tailored resume, exact form checks and a confirmed receipt. Other routes stay fill-only.</p><label>Daily application limit <select value={submissionCap} onChange={e=>setSubmissionCap(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label><button className="my-btn dark" disabled={busy||event.submission.enabled} onClick={()=>{if(window.confirm("Authorize the existing engine to submit independently verified eligible jobs, up to the selected limit, using your verified profile and tailored resume?"))void act("/api/submission-intent",{action:"set_policy",enabled:true,daily_cap:submissionCap,confirm:true});}}>Enable submission</button><button className="my-btn" disabled={busy||!event.submission.enabled} onClick={()=>void act("/api/submission-intent",{action:"set_policy",enabled:false,daily_cap:submissionCap,confirm:true})}>Disable submission</button></div>}
  <p><button className="my-btn" type="button" disabled={busy} onClick={()=>void watchBrowser()}>Watch running browser</button> <span>Optional live view. Closing the viewer does not stop an autonomous task.</span></p>
  <p>{event?.reason||"Stop pauses continuous work only; manual portal tasks remain separate."}</p>
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
