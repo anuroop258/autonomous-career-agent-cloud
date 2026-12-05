@@ -4,7 +4,7 @@ const PORTALS=["naukri","indeed","linkedin","shine","timesjobs","glassdoor"] as 
 type Portal=typeof PORTALS[number];
 const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"LinkedIn",shine:"Shine",timesjobs:"TimesJobs",glassdoor:"Glassdoor"};
 type Task={task_id:string;portal:string;status:string;operation:string};
-type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean};
+type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean};
 type EventState={available:boolean;reason?:string;manual_enabled:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
@@ -22,7 +22,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  const [maxJobs,setMaxJobs]=useState(1);
  const headers={"X-Automation-Password":password};
  async function load(){try{setEvent(await jsonReq<EventState>("/api/owner/event",headers));}catch(e){setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}}
- useEffect(()=>{void load();const id=window.setInterval(()=>{if(!document.hidden)void load();},15000);return()=>window.clearInterval(id);},[password]);
+ useEffect(()=>{void load();const id=window.setInterval(()=>{if(!document.hidden)void load();},5000);return()=>window.clearInterval(id);},[password]);
  async function act(path:string,body:unknown){
   setBusy(true);setErr("");setMessage("");
   try{const result=await jsonReq<{task_id?:string;state?:string;status?:string;enabled?:boolean}>(path,headers,body);
@@ -32,7 +32,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  }
  const c=event?.continuous;
  const workerReady=c?.health?.some(h=>h.service==="worker"&&h.fresh&&h.state==="READY")===true;
- const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state))||[];
+ const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state)||t.live_human_pause)||[];
  return <>
  {err&&<ErrorBanner message={err}/>}
  {message&&<p role="status">{message}</p>}
@@ -66,9 +66,9 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  </tbody></table></div>
  <p>Local controls require the updated FastAPI service on your laptop. No public CDP or browser credentials are exposed.</p>
  </section>
- <section className="reference-panel" style={{marginBottom:16}}><h2>Action required</h2>
- {actionRequired.length===0?<p>{event?.available?"No event task needs review.":"Event queue not connected."}</p>:actionRequired.map(t=><article key={t.task_id}><strong>{t.title} — {t.company}</strong><p>{t.outcome||t.state}. Do not restart an uncertain submission. Use the private intervention console when configured; opening the vacancy is not same-tab continuation.</p>{/^https:\/\//.test(t.target_url)&&<a href={t.target_url} target="_blank" rel="noreferrer">Review vacancy</a>}{t.quarantine_available&&<p><button className="my-btn" disabled={busy} onClick={()=>{if(window.confirm("Only continue after verifying the original worker has terminated. Permanently block this vacancy from automated retries; keep its outcome uncertain and preserve its history. This does not confirm an application was submitted or not submitted."))void act("/api/owner/event",{action:"quarantine_uncertain",task_id:t.task_id,expected_updated_at:t.updated_at,worker_terminated:true,confirm_no_retry:true});}}>Quarantine failed vacancy (no retry)</button></p>}</article>)}
- <p>Live same-tab CAPTCHA/OTP continuation requires a persistent private browser host and is not available on the temporary GitHub runner.</p></section>
+ <section className="reference-panel" style={{marginBottom:16}}><h2>Action required</h2><p>Live verification uses the original remote tab. Keep the private SSH tunnel open before a run. Do not submit the form manually during a fill-only test.</p>
+ {actionRequired.length===0?<p>{event?.available?"No event task needs review.":"Event queue not connected."}</p>:actionRequired.map(t=><article key={t.task_id}><strong>{t.title} — {t.company}</strong><p>{t.outcome||t.state}. Do not restart an uncertain submission. Use the private intervention console when configured; opening the vacancy is not same-tab continuation.</p>{/^https:\/\//.test(t.target_url)&&<a href={t.target_url} target="_blank" rel="noreferrer">Review vacancy</a>}{t.live_human_pause&&<div style={{border:"1px solid var(--border, #888)",padding:10,marginTop:8}}><p><strong>Manual verification window is open.</strong> Automation is paused and the worker retains its lease.</p><p>In PowerShell, open this authenticated Railway tunnel:</p><code style={{overflowWrap:"anywhere"}}>{`ssh -N -L 19222:127.0.0.1:${t.profile_platform==="linkedin"?9232:9222} autonomous-career-agent-private-data-production.up.railway.app@ssh.railway.com`}</code><p>In Chrome, open <code>chrome://inspect/#devices</code>, configure <code>127.0.0.1:19222</code>, and inspect the actual remote tab. Complete CAPTCHA, OTP or login yourself. Return to the original vacancy. Do not submit.</p><button className="my-btn dark" disabled={busy} onClick={()=>{if(window.confirm("I completed verification manually, returned to the original vacancy, and did not submit an application."))void act("/api/owner/event",{action:"confirm_human_resume",task_id:t.task_id,pause_reason:String(t.outcome).replace("HUMAN_PAUSE:",""),verified:true,confirm_no_submission:true});}}>Resume verified live tab</button><p>Limited to the current bounded Railway run. If the browser closes or the pause expires, same-tab continuation is not available.</p></div>}{t.quarantine_available&&<p><button className="my-btn" disabled={busy} onClick={()=>{if(window.confirm("Only continue after verifying the original worker has terminated. Permanently block this vacancy from automated retries; keep its outcome uncertain and preserve its history. This does not confirm an application was submitted or not submitted."))void act("/api/owner/event",{action:"quarantine_uncertain",task_id:t.task_id,expected_updated_at:t.updated_at,worker_terminated:true,confirm_no_retry:true});}}>Quarantine failed vacancy (no retry)</button></p>}</article>)}
+ <p>Only a live paused Railway worker can resume its existing tab. A closed or expired browser requires manual review; it is never silently restarted. Browser access is private through Railway SSH, not a public debugging port.</p></section>
  <section className="reference-panel" style={{marginBottom:16}}><h2>Exact-URL execution history</h2>
  {!event?.available?<p>Event queue not connected.</p>:event.tasks.length===0?<p>No event tasks recorded.</p>:<div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Vacancy</th><th>Origin</th><th>State</th><th>Outcome</th><th>Action</th></tr></thead><tbody>{event.tasks.map(t=><tr key={t.task_id}><td>{t.title} — {t.company}</td><td>{t.origin}</td><td>{t.state}</td><td>{t.outcome||"—"}</td><td>{["QUEUED","CLAIMED"].includes(t.state)&&!t.stop_requested?<button className="my-btn" disabled={busy} onClick={()=>void act("/api/owner/event",{action:"cancel",task_id:t.task_id})}>Stop</button>:"—"}</td></tr>)}</tbody></table></div>}
  </section>
