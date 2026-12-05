@@ -66,6 +66,13 @@ def select_candidate(private_dir,bundle,key,visible=False):
    time.sleep(.5)
  return None,stats
 
+def visible_result(workspace_id,status):
+ if not workspace_id:return
+ try:
+  code,_=api(ORIGIN+'/api/worker/visible-fill-status','POST',{'workspace_id':workspace_id,'status':status},token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
+  print('VISIBLE_WORKFLOW_RESULT',status,code)
+ except Exception:print('VISIBLE_WORKFLOW_RESULT_UNAVAILABLE')
+
 def run(private_dir,workspace_id=None):
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
  control=os.environ['CLOUD_CONTROL_API_KEY']
@@ -82,7 +89,7 @@ def run(private_dir,workspace_id=None):
   with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key,bool(workspace_id))
   print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate and not ready.get('queued_tasks',0):
-  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 0 if workspace_id else 2
+  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');visible_result(workspace_id,'no_eligible_vacancy');return 0 if workspace_id else 2
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
@@ -112,9 +119,10 @@ def run(private_dir,workspace_id=None):
   if code not in (200,201):raise RuntimeError('Encrypted state CAS rejected; do not rerun task')
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
+ visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required')
  return 0 if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') else 3
 
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);p.add_argument('--workspace-id');args=p.parse_args()
  try:raise SystemExit(run(args.private_dir.resolve(),args.workspace_id))
- except Exception as e:print('BOUNDED_EXECUTION_STOPPED',type(e).__name__);raise SystemExit(1)
+ except Exception as e:print('BOUNDED_EXECUTION_STOPPED',type(e).__name__);visible_result(args.workspace_id,'workflow_failed');raise SystemExit(1)

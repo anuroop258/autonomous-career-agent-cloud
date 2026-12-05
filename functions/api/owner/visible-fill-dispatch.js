@@ -22,3 +22,9 @@ export async function onRequestPost({request,env}){
   return r.status===204?reply({accepted:true},202):reply({detail:'Workflow dispatch rejected'},502);
  }catch{return reply({detail:'Dispatch outcome not confirmed; do not retry'},502)}
 }
+
+export async function onRequestGet({request,env}){
+ if(!eq(env.RAILWAY_RUNNER_API_KEY,(request.headers.get('Authorization')||'').replace(/^Bearer /,''))||!request.headers.get('Authorization')?.startsWith('Bearer '))return reply({detail:'Unauthorized'},401);
+ const id=new URL(request.url).searchParams.get('workspace_id');if(!valid(id))return reply({detail:'Invalid workspace'},400);
+ try{const row=await env.DB.prepare('SELECT status FROM visible_fill_requests WHERE workspace_id=?').bind(id).first();return reply({status:row?.status??'not_requested'});}catch{return reply({status:'not_requested'});}
+}

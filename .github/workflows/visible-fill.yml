@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: careeragent-visible-fill
+  group: career-agent-cloud-browser
   cancel-in-progress: false
 jobs:
   fill:
@@ -40,3 +40,10 @@ jobs:
         run: |
           python -c "import os,re; assert re.fullmatch(r'[a-f0-9]{32}',os.environ['WORKSPACE_ID'])"
           python tools/event_runtime_bootstrap.py --private-dir private-data --workspace-id "$WORKSPACE_ID"
+      - name: Record failure if execution did not reach result callback
+        if: failure()
+        env:
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          WORKSPACE_ID: ${{ inputs.workspace_id }}
+        run: |
+          python -c "import os,re,sys; sys.path.insert(0,'tools'); from event_runtime_bootstrap import visible_result; i=os.environ['WORKSPACE_ID']; assert re.fullmatch(r'[a-f0-9]{32}',i); visible_result(i,'workflow_failed')"
