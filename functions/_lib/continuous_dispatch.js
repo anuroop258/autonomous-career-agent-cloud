@@ -15,6 +15,7 @@ export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state
  AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0 AND retry_after<=?)
  AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED'))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+ AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
  AND (SELECT COUNT(*) FROM event_continuous_dispatch WHERE created_at>?)<?
  ON CONFLICT DO NOTHING RETURNING dispatch_id`;
