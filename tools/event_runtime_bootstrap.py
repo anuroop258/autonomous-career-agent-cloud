@@ -97,9 +97,23 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
   from tools.official_job_discovery import endpoint,fetch_json,parse
   from tools.application_history_guard import prior_application
   from tools.discovery_inputs import identity
+  cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
+  if job_url and visible:
+   import importlib.util
+   spec=importlib.util.spec_from_file_location('manual_ats',private_dir/'runner'/'manual_ats.py')
+   if spec is None or spec.loader is None:raise ManualTargetRejected('manual_source_unavailable')
+   manual=importlib.util.module_from_spec(spec);spec.loader.exec_module(manual)
+   extended=manual.target_identity(job_url)
+   if extended and extended[0] in ('workday','workable','smartrecruiters'):
+    try:
+     row=manual.verify_posting(job_url,JDMatcher(root),cfg['policy'])
+    except manual.TargetRejected:raise ManualTargetRejected('manual_target_not_eligible')
+    except Exception:raise ManualTargetRejected('manual_source_unavailable')
+    candidate=manual.candidate_for(row)
+    if prior_application(root,candidate):raise ManualTargetRejected('manual_target_not_eligible')
+    return candidate,{'boards_ok':1,'boards_failed':0,'listings':1,'eligible_candidates':1,'extended_hosted':True}
   wanted=posting_identity(job_url,identity) if job_url else None
   if job_url and wanted is None:raise ManualTargetRejected('unsupported_job_url')
-  cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   boards=list(board_registry(cfg,visible))
   if wanted and not any((b['provider'],b['board'])==wanted[:2] for b in boards):raise ManualTargetRejected('unregistered_board')
   matcher=JDMatcher(root)
