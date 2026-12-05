@@ -1,7 +1,7 @@
 name: Visible dispatch safety tests
 on:
   pull_request:
-    paths: ['functions/api/owner/browser-workspace.js','functions/api/owner/visible-fill-dispatch.js','functions/api/worker/visible-dispatch-diagnostic.js','.github/workflows/visible-fill.yml','.github/workflows/visible-dispatch-tests.yml','tests/visible-dispatch.test.mjs','tests/manual-job-identity.test.mjs','functions/_lib/manual_job_identity.js','tools/event_runtime_bootstrap.py','tests/test_bootstrap_posting_identity.py']
+    paths: ['functions/api/owner/intervention.js','tests/intervention.test.mjs','webapp/frontend/src/pages/OperationalControls.tsx','functions/api/owner/browser-workspace.js','functions/api/owner/visible-fill-dispatch.js','functions/api/worker/visible-dispatch-diagnostic.js','.github/workflows/visible-fill.yml','.github/workflows/visible-dispatch-tests.yml','tests/visible-dispatch.test.mjs','tests/manual-job-identity.test.mjs','functions/_lib/manual_job_identity.js','tools/event_runtime_bootstrap.py','tests/test_bootstrap_posting_identity.py']
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --experimental-default-type=module --test tests/visible-dispatch.test.mjs tests/manual-job-identity.test.mjs
+      - run: node --experimental-default-type=module --test tests/visible-dispatch.test.mjs tests/manual-job-identity.test.mjs tests/intervention.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
