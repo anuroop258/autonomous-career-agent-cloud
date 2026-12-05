@@ -82,3 +82,5 @@ jobs:
               cf=[{k:c.get(k) for k in ('status','conclusion','started_at','completed_at','details_url')} for c in checks if c.get('name')=='Cloudflare Pages']
               if cf:print('CF_BUILD',sha,commit['commit']['message'].splitlines()[0][:100],json.dumps(cf))
           PY
+
+# Verify owner-confirmed production deployment fbec05b.
