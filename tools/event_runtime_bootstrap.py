@@ -72,14 +72,19 @@ def run(private_dir):
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
  bundle_path=private_dir/'career-agent-private.enc';original=bundle_path.read_bytes()
- with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key)
- print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
- if not candidate:
+ if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
+ candidate=None
+ if ready.get('queued_tasks',0):
+  print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
+ else:
+  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key)
+  print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
+ if not candidate and not ready.get('queued_tasks',0):
   print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 2
- print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
+ if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
- print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','upstream_status')},sort_keys=True))
+ print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','upstream_status','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
  updated=result.get('private_bundle')
  if updated:
