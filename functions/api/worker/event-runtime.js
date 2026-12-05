@@ -119,9 +119,10 @@ export async function onRequestPost({request,env}){
   const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
   if(!budget.can_reserve_one_run)return reply({detail:'Apify free-credit balance or idle capacity not verified; no execution sent',budget},409);
  }
- const history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
- if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
+ let history;
  if(body.workspace_id){
+  history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
+  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
   // Recheck the exact owner-created workspace immediately before mutating the queue.
   try{
    const row=await env.DB.prepare("SELECT status FROM visible_fill_requests WHERE workspace_id=?").bind(body.workspace_id).first();
@@ -147,6 +148,8 @@ export async function onRequestPost({request,env}){
   if(!enqueue.ok)return reply({detail:'Verified candidate was rejected by the original gateway'},enqueue.status);
  }
  // Authoritative history is provided in memory; never restore an old DB over D1.
+ if(!history)history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
+ if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
   const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{})};
   const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
