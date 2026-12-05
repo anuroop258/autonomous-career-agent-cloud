@@ -47,3 +47,18 @@ test('a fenced outcome blocks Apify as well as Railway before credentials or sta
  }
  assert.equal(calls,0);
 });
+
+test('Railway visible workspace is not rejected simply because Apify is configured',async(t)=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected execution')});
+ const e={...env(),APIFY_VALIDATION_TOKEN:'private-fixture-token',APIFY_VALIDATION_ACTOR_ID:'uFv1CFicBraDkLqIs',APIFY_RUNNER_BUILD:'0.0.3'};
+ // Deliberately stop on the existing active-lane fence after validating provider scope.
+ e.DB={prepare(){return {async first(){return {n:1}}}}};
+ const body={provider:'railway',workspace_id:'a'.repeat(32),operation:'fill_only',confirm_fill_only:true,private_bundle:'encrypted-fixture',bundle_key:'a'.repeat(43)+'='};
+ const call=body=>onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:JSON.stringify(body)})});
+ const response=await call(body);
+ assert.equal(response.status,409);
+ assert.match((await response.json()).detail,/Legacy native lane/);
+ assert.equal((await call({...body,provider:'apify'})).status,400);
+ assert.equal((await call({...body,workspace_id:'invalid'})).status,400);
+ assert.equal(calls,0);
+});
