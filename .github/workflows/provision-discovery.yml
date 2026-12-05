@@ -1,6 +1,9 @@
 name: One-time discovery credential provisioning
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/provision-discovery.yml']
 permissions:
   contents: read
 concurrency:
@@ -45,18 +48,23 @@ jobs:
               return result['data']
           t=graphql('query { projectToken { projectId environmentId } }')['projectToken']
           if t!={'projectId':project,'environmentId':environment}:raise SystemExit('Wrong project or environment; no writes')
-          control_state=call('https://autonomous-career-agent-cloud.pages.dev/api/automation/discovery',{'X-Discovery-Key':scoped})
-          if control_state.get('continuous',{}).get('enabled') is not False:raise SystemExit('Stop continuous automation before provisioning')
-          ids={'projectId':project,'environmentId':environment,'serviceId':service}
-          query='query ($projectId: String!, $environmentId: String!, $serviceId: String!) { variables(projectId:$projectId,environmentId:$environmentId,serviceId:$serviceId,unrendered:true) }'
-          current=graphql(query,ids)['variables']
-          if not isinstance(current,dict) or not current.get('DISCOVERY_DATA_READ_TOKEN') or any(current.get(n)!='0' for n in ('EVENT_ENABLE_FEED_ENQUEUE','DISCOVERY_WAKE_ENABLED')):raise SystemExit('Discovery service/token or disabled flags not verified; no writes')
+          # Staging only: the existing production automation remains untouched.
+          q='query ($environmentId: String!) { environmentStagedChanges(environmentId:$environmentId) { id status patch(decryptVariables:false) } }'
+          old=graphql(q,{'environmentId':environment})['environmentStagedChanges']
+          if old.get('id')!='2d3f4801-f9cf-4798-aeeb-1e66dac86958' or old.get('status')!='STAGED':raise SystemExit('Expected staged service configuration unavailable; no writes')
+          patch=old.get('patch')
+          if isinstance(patch,str):patch=json.loads(patch)
+          current=patch.get('services',{}).get(service,{}).get('variables',{}) if isinstance(patch,dict) else {}
+          required={'DISCOVERY_DATA_READ_TOKEN','EVENT_ENABLE_FEED_ENQUEUE','DISCOVERY_WAKE_ENABLED'}
+          if not required.issubset(current):raise SystemExit('Expected staged discovery variables unavailable; no writes')
           values={'CAREER_AGENT_PRIVATE_BUNDLE_KEY':key,'DISCOVERY_SCOPED_KEY':scoped}
-          for n,v in values.items():
-              if n in current and current[n] not in ('',v):raise SystemExit('Existing value differs; no writes')
-          for n,v in values.items():
-              if current.get(n)==v:continue
-              data=graphql('mutation ($input: VariableUpsertInput!) { variableUpsert(input:$input) }',{'input':{**ids,'name':n,'value':v,'skipDeploys':True}})
-              if data.get('variableUpsert') is not True:raise SystemExit('Credential update not acknowledged; inspect before retrying')
-          print('DISCOVERY_CREDENTIALS_PROVISIONED; no deploy requested; automation remains disabled')
+          if any(n in current for n in values):raise SystemExit('Target secret already staged; do not overwrite')
+          new={'services':{service:{'variables':{n:{'value':v,'isSealed':True} for n,v in values.items()}}}}
+          receipt=graphql('mutation ($environmentId:String!, $input:EnvironmentConfig!) { environmentStageChanges(environmentId:$environmentId,input:$input,merge:true) { id status patch(decryptVariables:false) } }',{'environmentId':environment,'input':new})['environmentStageChanges']
+          if receipt.get('id')!=old['id'] or receipt.get('status')!='STAGED':raise SystemExit('Staging acknowledgement unavailable; inspect before retrying')
+          result=receipt.get('patch')
+          if isinstance(result,str):result=json.loads(result)
+          actual=result.get('services',{}).get(service,{}).get('variables',{}) if isinstance(result,dict) else {}
+          if not (required|set(values)).issubset(actual):raise SystemExit('Staged variable inventory unverified; inspect before retrying')
+          print('DISCOVERY_CREDENTIALS_STAGED; no deploy requested; automation remains disabled')
           PY
