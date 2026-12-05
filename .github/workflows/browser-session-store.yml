@@ -1,0 +1,18 @@
+name: Private portal session store tests
+on:
+  pull_request:
+    paths: ['functions/api/owner/browser-session-store.js','tests/browser-session-store.test.mjs','migrations/020_private_portal_sessions.sql','.github/workflows/browser-session-store.yml']
+  push:
+    branches: [main]
+    paths: ['functions/api/owner/browser-session-store.js','tests/browser-session-store.test.mjs','migrations/020_private_portal_sessions.sql','.github/workflows/browser-session-store.yml']
+permissions:
+  contents: read
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/browser-session-store.test.mjs
