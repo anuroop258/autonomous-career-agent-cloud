@@ -30,6 +30,22 @@ function requestSpec(provider, env, id) {
   throw new Error("Unsupported provider");
 }
 
+function bindingDiagnostics(env) {
+  const flag = env.PROVIDER_VALIDATION_ENABLED;
+  let railwayConfigured = false;
+  try { requestSpec("railway", env, "diagnostic-only"); railwayConfigured = true; } catch {}
+  return {
+    revision: "provider-bindings-v1",
+    deployment_commit: /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || "") ? env.CF_PAGES_COMMIT_SHA : null,
+    enable_flag_present: flag !== undefined,
+    enable_flag_type: typeof flag,
+    enable_flag_exact_one: flag === "1",
+    enable_flag_whitespace_mismatch: typeof flag === "string" && flag !== "1" && flag.trim() === "1",
+    database_bound: Boolean(env.DB),
+    railway_configured: railwayConfigured,
+  };
+}
+
 export async function onRequestPost({request,env}) {
   if (env.PROVIDER_VALIDATION_ENABLED !== "1") return reply({detail:"Provider validation is disabled"},503);
   if (!env.DB) return reply({detail:"Validation ledger is not configured"},503);
@@ -76,6 +92,6 @@ export async function onRequestGet({env}) {
   try {
     const r=await env.DB.prepare("SELECT day_utc,provider,request_id,status,http_status,created_at,updated_at FROM provider_validation_runs ORDER BY created_at DESC LIMIT 30").all();
     if (!r.success) throw new Error("Ledger read failed");
-    return reply({mode:"synthetic_validation_only",runs:r.results||[]});
+    return reply({mode:"synthetic_validation_only",diagnostics:bindingDiagnostics(env),runs:r.results||[]});
   } catch {return reply({detail:"Validation ledger unavailable"},503);}
 }

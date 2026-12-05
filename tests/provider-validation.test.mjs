@@ -92,3 +92,36 @@ test("missing database schema prevents upstream execution",async(t)=>{
   let calls=0;t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("unexpected")});
   assert.equal((await invoke(env,valid("apify"))).status,503);assert.equal(calls,0);
 });
+
+test("authenticated diagnostics describe bindings without revealing values or dispatching",async(t)=>{
+  let calls=0;t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("unexpected")});
+  for (const flag of [undefined,0,1,true,"0","1","1\n"]) {
+    const env={...envFor(),PROVIDER_VALIDATION_ENABLED:flag,CF_PAGES_COMMIT_SHA:"b".repeat(40)};
+    const response=await onRequest({env,request:new Request("https://example.com/api/worker/provider-validation",{headers:{"X-API-Key":"internal-secret"}}),next:()=>onRequestGet({env})});
+    assert.equal(response.status,200);
+    const data=await response.json();
+    assert.equal(data.diagnostics.enable_flag_exact_one,flag==="1");
+    assert.equal(data.diagnostics.enable_flag_type,typeof flag);
+    assert.equal(data.diagnostics.enable_flag_present,flag!==undefined);
+    assert.equal(data.diagnostics.enable_flag_whitespace_mismatch,flag==="1\n");
+    assert.equal(data.diagnostics.railway_configured,true);
+    assert.equal(data.diagnostics.deployment_commit,"b".repeat(40));
+    const serialized=JSON.stringify(data);
+    for (const secret of ["internal-secret","gh-secret","apify-secret","a".repeat(32),"test.up.railway.app"]) {
+      assert.equal(serialized.includes(secret),false);
+    }
+  }
+  const env=envFor();
+  let reached=false;
+  assert.equal((await onRequest({env,request:new Request("https://example.com/api/worker/provider-validation"),next:()=>{reached=true;return onRequestGet({env})}})).status,401);
+  assert.equal(reached,false);assert.equal(calls,0);
+});
+test("non-exact enable flags remain disabled before reservation or dispatch",async(t)=>{
+  let calls=0;t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("unexpected")});
+  for(const flag of [undefined,1,true,"true","1\n"," 1"]) {
+    const env={...envFor(),PROVIDER_VALIDATION_ENABLED:flag};
+    assert.equal((await invoke(env,valid("railway"))).status,503);
+    assert.equal(env.DB.rows.size,0);
+  }
+  assert.equal(calls,0);
+});
