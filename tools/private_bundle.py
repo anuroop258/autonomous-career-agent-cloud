@@ -32,6 +32,10 @@ def _inside_allowed_area(rel: PurePosixPath) -> bool:
         return True
     if parts[0] == "cloud_private" and len(parts) >= 3 and parts[1] == "sessions" and parts[-1].endswith(".json"):
         return True
+    if parts[0] == "cloud_private" and parts[1:2] in (("checkpoints",),("diagnostics",)):
+        import re
+        expected=4 if parts[1]=="checkpoints" else 3
+        return len(parts)==expected and parts[-1].endswith('.enc') and all(re.fullmatch(r'[A-Za-z0-9_-]{1,100}',x) for x in (*parts[2:-1],parts[-1][:-4]))
     if len(parts) in (2, 3) and parts[0] == "platforms" and parts[1] in PORTALS:
         filename = parts[2] if len(parts) == 3 else ""
         return filename in {"profile.json", "applications.db", "applications.db-wal", "applications.db-shm"}
@@ -60,6 +64,9 @@ def collect_files(root: Path) -> list[Path]:
     session_dir = root / "cloud_private" / "sessions"
     if session_dir.is_dir():
         candidates.update(p for p in session_dir.glob("*.json") if p.is_file() and not p.is_symlink())
+    for folder_name in ('checkpoints','diagnostics'):
+        folder=root/'cloud_private'/folder_name
+        if folder.is_dir():candidates.update(p for p in folder.rglob('*.enc') if p.is_file() and not p.is_symlink() and _inside_allowed_area(PurePosixPath(p.relative_to(root).as_posix())))
     return sorted((p for p in candidates if not p.is_symlink()), key=lambda p: p.as_posix())
 
 

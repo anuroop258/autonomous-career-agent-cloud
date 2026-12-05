@@ -56,7 +56,8 @@ export async function onRequestPost({request,env}){
    return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status,upstream_edge_fallback:response.headers.get('x-railway-fallback')==='true',upstream_failure_class:diagnostic.message==='Application failed to respond'?'railway_edge_unreachable':null,worker_error_type:safe(diagnostic.error_type),worker_stage:safe(diagnostic.worker_stage),worker_http_status:Number.isInteger(diagnostic.worker_http_status)?diagnostic.worker_http_status:null},502);
   }
   const result=await response.json();
-  if(result.applications_submitted!==0)return reply({status:'UNKNOWN_OUTCOME',detail:'Submission state uncertain; stop and reconcile'},502);
-  return reply({status:result.status,outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  // Preserve encrypted evidence even for an uncertain engine result; never auto-retry it.
+  const uncertain=result.applications_submitted!==0;
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
  }catch{return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);}
 }
