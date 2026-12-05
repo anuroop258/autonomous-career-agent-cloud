@@ -7,6 +7,7 @@ on:
       - 'webapp/frontend/src/pages/**'
       - 'webapp/backend/main.py'
       - 'tests/owner-*.test.mjs'
+      - 'tests/test_event_preview_gateway.mjs'
       - '.github/workflows/operational-controls-checks.yml'
 permissions:
   contents: read
@@ -21,7 +22,7 @@ jobs:
           node-version: '22'
       - name: Reviewed V7 gateway integrity including uncertainty fence
         run: test "$(git hash-object functions/_lib/event_delivery_preview.js)" = '95845cc7cb8342b22d6bb76ad7b8c71d1a0d1f03'
-      - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/owner-portal.test.mjs tests/owner-event.test.mjs tests/native-dispatch-fence.test.mjs tests/provider-validation.test.mjs
+      - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/owner-portal.test.mjs tests/owner-event.test.mjs tests/native-dispatch-fence.test.mjs tests/provider-validation.test.mjs tests/test_event_preview_gateway.mjs tests/event-runtime.test.mjs tests/bounded-usage.test.mjs
       - run: npm ci && npm run build && npm run test:resume-match && npm run test:resume-review
         working-directory: webapp/frontend
       - uses: actions/setup-python@v5
