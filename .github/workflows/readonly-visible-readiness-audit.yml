@@ -4,6 +4,8 @@ on:
     branches: [audit/live-selection-readiness-20261205]
 permissions:
   contents: read
+  checks: read
+  deployments: read
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -29,4 +31,36 @@ jobs:
                   print('DEPLOYED_SELECTION_READINESS',json.dumps({'status':status,'ready':d.get('ready'),'selection_history_supported':isinstance(rows,list),'selection_count':len(rows) if isinstance(rows,list) else None,'previous_hevo_task':match,'queued_tasks':d.get('queued_tasks'),'claimed_tasks':d.get('claimed_tasks')}))
               else:
                   print('MIGRATION_READINESS',json.dumps({'http_status':status,'response_keys':sorted(d.keys())}))
+          PY
+
+      - name: Inspect actual Cloudflare GitHub checks and existing deployment API authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.CF_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          def get(url,token):
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token,'Accept':'application/json','User-Agent':'CareerAgent-deployment-audit'})
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r:return r.status,json.load(r)
+              except urllib.error.HTTPError as e:return e.code,{}
+          base='https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud'
+          code,d=get(base+'/commits/main',os.environ['GH_TOKEN'])
+          sha=d.get('sha')
+          print('MAIN_REVISION',code,sha)
+          if sha:
+              code,d=get(base+'/commits/'+sha+'/check-runs',os.environ['GH_TOKEN'])
+              print('MAIN_CHECKS',code,json.dumps([{k:x.get(k) for k in ('name','status','conclusion','details_url','completed_at')} for x in d.get('check_runs',[])]))
+              code,d=get(base+'/deployments?sha='+sha,os.environ['GH_TOKEN'])
+              print('MAIN_DEPLOYMENTS',code,json.dumps([{k:x.get(k) for k in ('id','environment','created_at')} for x in d] if isinstance(d,list) else []))
+          token=os.environ.get('CF_TOKEN','');account=os.environ.get('CF_ACCOUNT','')
+          print('CF_API_CONFIGURATION',json.dumps({'token_present':bool(token),'account_present':bool(account)}))
+          if token and account:
+              import re
+              if not re.fullmatch(r'[a-fA-F0-9]{32}',account):raise SystemExit('Unexpected account identifier')
+              url='https://api.cloudflare.com/client/v4/accounts/'+account+'/pages/projects/autonomous-career-agent-cloud/deployments?env=production&per_page=10'
+              code,d=get(url,token)
+              print('CF_DEPLOYMENTS',code,json.dumps([{'id':x.get('id'),'stage':x.get('latest_stage',{}).get('name'),'status':x.get('latest_stage',{}).get('status'),'commit':x.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')} for x in d.get('result',[])]))
           PY
