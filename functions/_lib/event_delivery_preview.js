@@ -13,7 +13,7 @@ function validUrl(s,hosts){
  return s;
 }
 export async function normalize(job,env){
- if(!job||typeof job!=='object'||job.schema_version!==1||!Object.hasOwn(ports,job.profile_platform))throw Error('invalid schema or platform');
+ if(!job||typeof job!=='object'||job.schema_version!==1||!Object.hasOwn(ports,job.profile_platform)||job.source==='owner_url')throw Error('invalid schema, platform or reserved source');
  const hosts=new Set(String(env.EVENT_APPROVED_HOSTS||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean));
  const keys=['source','event_id','job_key','title','company','first_seen_at','verified_at'];
  for(const k of keys)if(!text(job[k]))throw Error('invalid '+k);
@@ -152,13 +152,15 @@ export async function handle({request,env},role){
   return json(r||{error:'checkpoint resume unavailable'},r?200:409);
  }
  if(role==='worker'&&b.action==='claim'){
-  if(b.origin!==undefined&&b.origin!=='continuous')return json({error:'invalid claim origin'},400);
-  const originFence=b.origin==='continuous'?" AND t.origin='continuous' ":'';
+  if(b.origin!==undefined&&!['continuous','manual'].includes(b.origin))return json({error:'invalid claim origin'},400);
+  if(b.origin==='manual'&&(env.EVENT_OWNER_URL_BATCH_ENABLED!=='1'||typeof b.task_id!=='string'||!/^[a-f0-9-]{36}$/.test(b.task_id)))return json({error:'invalid owner batch claim'},400);
+  if(b.origin!=='manual'&&b.task_id!==undefined)return json({error:'unexpected task scope'},400);
+  const originFence=b.origin==='manual'?" AND t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1 AND t.task_id=? AND EXISTS(SELECT 1 FROM event_continuous_dispatch d WHERE d.scope='manual' AND d.task_id=t.task_id AND d.state='invoking') ":b.origin==='continuous'?" AND t.origin='continuous' ":" AND COALESCE(json_extract(t.payload,'$.source'),'')<>'owner_url' ";
   if(!text(b.worker,128))return json({error:'invalid worker'},400);
   const t=now(),lease=crypto.randomUUID();
   // Expired workers are never automatically retried, even in preview.
   await stmt("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='LEASE_EXPIRED',updated_at=? WHERE state='CLAIMED' AND lease_until<=?",t,t).run();
-  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t).first();return json({task:r||null});
+  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t,...(b.origin==='manual'?[b.task_id]:[])).first();return json({task:r||null});
  }
  if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify','pause_human','begin_human_resume'].includes(b.action)){
   const id=String(b.task_id||''),lease=String(b.lease||''),t=now();
@@ -177,11 +179,11 @@ export async function handle({request,env},role){
   if(b.action==='reverify'){
    const stamp=Date.parse(b.verified_at)/1000;
    if(!Number.isFinite(stamp)||stamp<t-60||stamp>t+5)return json({error:'invalid fresh verification'},400);
-   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND origin='continuous' AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,t).first();return json(r||{error:'verification not authorized'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND (origin='continuous' OR (origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND ?=1)) AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t).first();return json(r||{error:'verification not authorized'},r?200:409);
   }
   if(b.action==='begin'){
    // Commit before spawning the browser CLI. Lost begin acknowledgement is uncertain.
-   const r=await stmt("UPDATE event_application_tasks SET launch_started=1,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 AND stop_requested=0 AND (origin='manual' OR (last_verified_at>=? AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1))) RETURNING launch_started",t,id,lease,t,t-900).first();return json(r||{error:'launch not authorized'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET launch_started=1,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 AND stop_requested=0 AND ((origin='manual' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url') OR (origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND ?=1 AND last_verified_at>=?) OR (origin='continuous' AND last_verified_at>=? AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1))) RETURNING launch_started",t,id,lease,t,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t-900,t-900).first();return json(r||{error:'launch not authorized'},r?200:409);
   }
   if(b.action==='defer_prelaunch'){
    if(!['CDP_UNAVAILABLE','SOURCE_UNAVAILABLE'].includes(b.outcome))return json({error:'not a prelaunch retry reason'},400);
