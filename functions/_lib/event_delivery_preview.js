@@ -152,11 +152,13 @@ export async function handle({request,env},role){
   return json(r||{error:'checkpoint resume unavailable'},r?200:409);
  }
  if(role==='worker'&&b.action==='claim'){
+  if(b.origin!==undefined&&b.origin!=='continuous')return json({error:'invalid claim origin'},400);
+  const originFence=b.origin==='continuous'?" AND t.origin='continuous' ":'';
   if(!text(b.worker,128))return json({error:'invalid worker'},400);
   const t=now(),lease=crypto.randomUUID();
   // Expired workers are never automatically retried, even in preview.
   await stmt("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='LEASE_EXPIRED',updated_at=? WHERE state='CLAIMED' AND lease_until<=?",t,t).run();
-  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t).first();return json({task:r||null});
+  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t).first();return json({task:r||null});
  }
  if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify','pause_human','begin_human_resume'].includes(b.action)){
   const id=String(b.task_id||''),lease=String(b.lease||''),t=now();

@@ -1,3 +1,4 @@
+import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.js';
 // Existing integration-key protection comes from _middleware. This is fill-only.
 import {handle} from '../../_lib/event_delivery_preview.js';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -107,9 +108,15 @@ export async function onRequestPost({request,env}){
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Native and fill-only lanes must not overlap'},409);
  const text=await request.text();if(text.length>8500000)return reply({detail:'State limit'},413);
  let body;try{body=JSON.parse(text);}catch{return reply({detail:'Invalid JSON'},400);}
- if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider','workspace_id'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
+ if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider','workspace_id','dispatch_id','workflow_run_id'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
  const provider=body.provider||'railway';if(body.workspace_id!==undefined&&(provider!=='railway'||typeof body.workspace_id!=='string'||! /^[a-f0-9]{32}$/.test(body.workspace_id)||env.APIFY_VALIDATION_TOKEN))return reply({detail:'Invalid visible workspace'},400);
  if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
+ const scoped=body.dispatch_id!==undefined||body.workflow_run_id!==undefined;
+ if(scoped&&(env.EVENT_CONTINUOUS_WAKE_ENABLED!=='1'||provider!=='railway'||body.workspace_id||body.candidate||typeof body.dispatch_id!=='string'||!/^[a-f0-9-]{36}$/.test(body.dispatch_id)||typeof body.workflow_run_id!=='string'||!/^[0-9]{1,24}$/.test(body.workflow_run_id)))return reply({detail:'Invalid continuous dispatch scope'},400);
+ if(!scoped&&env.EVENT_CONTINUOUS_WAKE_ENABLED==='1'){
+  const pending=await env.DB.prepare("SELECT dispatch_id FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') LIMIT 1").first();
+  if(pending)return reply({detail:'Continuous dispatch is active or requires reconciliation'},409);
+ }
  if(provider==='apify'){try{apifyConfig(env);}catch{return reply({detail:'Private Actor is not configured'},503);}}
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
@@ -127,6 +134,10 @@ export async function onRequestPost({request,env}){
   try{
    const row=await env.DB.prepare("SELECT status FROM visible_fill_requests WHERE workspace_id=?").bind(body.workspace_id).first();
    if(!row||row.status!=='accepted')return reply({detail:'No accepted workspace request'},409);
+   if(!body.candidate)return reply({detail:'Visible execution requires a verified candidate'},400);
+   await env.DB.prepare(targetSchema).run();
+   const target=await env.DB.prepare('SELECT job_url FROM visible_fill_targets WHERE workspace_id=?').bind(body.workspace_id).first();
+   if(target&&!matchesManualTarget(target.job_url,body.candidate))return reply({detail:'Candidate does not match owner-selected URL'},409);
    const r=await fetch(origin+'/workspace/available',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({workspace_id:body.workspace_id})});
    if(!r.ok||!(await r.json()).available)return reply({detail:'Workspace no longer available'},409);
    const reserved=await env.DB.prepare("UPDATE visible_fill_requests SET status='executing' WHERE workspace_id=? AND status='accepted' RETURNING workspace_id").bind(body.workspace_id).first();
@@ -151,7 +162,11 @@ export async function onRequestPost({request,env}){
  if(!history)history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
-  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{})};
+  if(scoped){
+   const reservation=await env.DB.prepare("UPDATE event_continuous_dispatch SET state='invoking',updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state='running' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1) AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0) RETURNING dispatch_id").bind(Math.floor(Date.now()/1000),body.dispatch_id,body.workflow_run_id).first();
+   if(!reservation)return reply({detail:'Continuous dispatch unavailable'},409);
+  }
+  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{}),...(scoped?{claim_origin:'continuous'}:{})};
   const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}
