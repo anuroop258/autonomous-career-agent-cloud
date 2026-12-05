@@ -21,11 +21,13 @@ export async function onRequestGet({request,env}){
   const r=await gateway(request,env);
   if(!r.ok)return reply({available:false,reason:"Event queue unavailable",continuous:null,tasks:[],manual_enabled:false});
   const data=await r.json();
+  const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
+  const policy=ledger?await env.DB.prepare("SELECT enabled,daily_cap FROM event_submission_policy WHERE singleton=1").first():null;
   const tasks=(data.tasks||[]).map(t=>{
    const p=JSON.parse(t.payload);
-   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
+   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
-  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env)});
+  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
  }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
 }
 export async function onRequestPost({request,env}){
