@@ -8,16 +8,20 @@ function runtime(env){
  return url.origin;
 }
 export async function onRequestGet({env}){
+ let stage='configuration';
  try{
   const origin=runtime(env);
+  stage='railway_health';
   const response=await fetch(origin+'/health',{redirect:'manual',signal:AbortSignal.timeout(60000)});
   const data=response.ok?await response.json():null;
   if(data?.mode!=='bounded_fill_only'||data?.engine_present!==true||data?.applications_enabled!==false)return reply({ready:false,detail:'Bounded engine deployment is not ready'},503);
+  stage='legacy_lane_schema';
   const legacy=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
   if(legacy.n)return reply({ready:false,detail:'Legacy task lane is occupied'},409);
+  stage='event_task_schema';
   await env.DB.prepare('SELECT COUNT(*) AS n FROM event_application_tasks').first();
   return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true});
- }catch{return reply({ready:false,detail:'Event runtime configuration or schema unavailable'},503);}
+ }catch{return reply({ready:false,detail:'Event runtime configuration or schema unavailable',stage,configuration_checks:{event_enabled:env.EVENT_PREVIEW_ENABLED==='1',db_bound:!!env.DB,owner_key_ready:String(env.EVENT_OWNER_KEY||'').length>=32,worker_key_ready:String(env.EVENT_WORKER_KEY||'').length>=32,keys_independent:!!env.EVENT_OWNER_KEY&&env.EVENT_OWNER_KEY!==env.EVENT_WORKER_KEY,runner_key_ready:String(env.RAILWAY_RUNNER_API_KEY||'').length>=32}},503);}
 }
 export async function onRequestPost({request,env}){
  let origin;try{origin=runtime(env);}catch{return reply({detail:'Event runtime not configured'},503);}
