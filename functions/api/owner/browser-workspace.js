@@ -9,7 +9,9 @@ export async function onRequestPost({request,env}){
  if(!exact(env.AUTOMATION_PASSWORD,request.headers.get('X-Automation-Password')||''))return reply({detail:'Incorrect automation password'},401);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({detail:'Incorrect origin'},403);
  if(!env.DB||env.EVENT_PREVIEW_ENABLED!=='1'||String(env.RAILWAY_RUNNER_API_KEY||'').length<32||String(env.RAILWAY_RUNNER_URL||'').replace(/\/$/,'')!==runner)return reply({detail:'Private browser runtime not configured'},503);
- if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1'||env.APIFY_VALIDATION_TOKEN)return reply({detail:'Manual workspace requires other execution providers disabled'},409);
+ // A configured Apify credential is not an active execution. Preserve the native
+ // lane fence and the D1 checks for active, queued or uncertain work below.
+ if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Disable native portal execution before opening a manual browser'},409);
  let b;try{b=await request.json();}catch{return reply({detail:'Invalid request'},400);}
  if(!b||Object.keys(b).length!==1||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
  try{
