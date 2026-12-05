@@ -29,7 +29,7 @@ export async function normalize(job,env){
 async function body(request){const raw=await request.text();if(raw.length>24000)throw Error('request too large');return JSON.parse(raw);}
 const humanChallenges=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK']);
 const actionOutcomes=new Set(['SECURITY_CHECK','CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','RECOVERY_TAB_LOST','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','MANUAL_DISCLOSURES','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','ATS_TAB_AMBIGUOUS']);
-const knownBlocked=new Set(['QUESTION_UNRESOLVED','FORM_NOT_READY','TARGET_VACANCY_MISMATCH','JOB_EXPIRED','APPLY_BUTTON_NOT_FOUND','ACCESS_DENIED','FORM_ERROR','FAILED','RESUME_UPLOAD_FAILED','ALREADY_APPLIED','FILLED_BY_FALLBACK','FILLED_BY_GOOGLE_FORM','TIMEOUT','STALE_VERIFICATION','JOB_REVERIFICATION_FAILED','ATS_SCOPE_UNRESOLVED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','RESUME_REQUIRED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','NAVIGATION_STALLED','SESSION_MISMATCH','EXTERNAL_AUTH_OR_REDIRECT','RUN_IN_PROGRESS','HISTORY_UNAVAILABLE','ATS_PREVIEW_DISABLED']);
+const knownBlocked=new Set(['QUESTION_UNRESOLVED','FORM_NOT_READY','TARGET_VACANCY_MISMATCH','JOB_EXPIRED','APPLY_BUTTON_NOT_FOUND','ACCESS_DENIED','FORM_ERROR','FAILED','RESUME_UPLOAD_FAILED','ALREADY_APPLIED','FILLED_BY_FALLBACK','FILLED_BY_GOOGLE_FORM','TIMEOUT','STALE_VERIFICATION','JOB_REVERIFICATION_FAILED','ATS_SCOPE_UNRESOLVED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','RESUME_REQUIRED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','NAVIGATION_STALLED','SESSION_MISMATCH','EXTERNAL_AUTH_OR_REDIRECT','RUN_IN_PROGRESS','HISTORY_UNAVAILABLE','ATS_PREVIEW_DISABLED','RESUME_TAILORING_REQUIRED']);
 // Canonical Ashby vacancy identity; other providers remain fenced until reviewed.
 function ashbyPostingId(url){
  try{const u=new URL(url);if(u.protocol!=='https:'||u.hostname!=='jobs.ashbyhq.com'||u.username||u.password||u.port)return null;
@@ -190,8 +190,14 @@ export async function handle({request,env},role){
    const r=await stmt(`UPDATE event_application_tasks SET state=CASE WHEN stop_requested=1 THEN 'CANCELLED' WHEN attempt>=3 OR (origin='manual' AND unixepoch(json_extract(payload,'$.verified_at'))+900<=?+120) THEN 'BLOCKED' ELSE 'QUEUED' END,
     retry_after=?+CASE WHEN attempt=1 THEN 30 ELSE 120 END,outcome=?,lease=NULL,lease_until=NULL,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 RETURNING state,retry_after`,t,t,b.outcome,t,id,lease,t).first();return json(r||{error:'retry not authorized'},r?200:409);
   }
-  const o=String(b.outcome||'UNKNOWN').slice(0,80);const state=o==='READY_TO_SUBMIT'?'DRY_RUN_READY':actionOutcomes.has(o)?'ACTION_REQUIRED':knownBlocked.has(o)?'BLOCKED':o==='CANCELLED'?'CANCELLED':'UNKNOWN_OUTCOME';
-  const r=await stmt("UPDATE event_application_tasks SET state=?,outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND (launch_started=1 OR ? IN ('CANCELLED','STALE_VERIFICATION','RECOVERY_TAB_LOST','WORKER_ERROR','JOB_REVERIFICATION_FAILED','ALREADY_APPLIED')) RETURNING state",state,o,t,id,lease,t,o).first();return json(r||{error:'lease lost'},r?200:409);
+  let o=String(b.outcome||'UNKNOWN').slice(0,80);
+  // Read the authoritative intent even if policy was disabled after the click.
+  const hasLedger=await stmt("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
+  const intent=hasLedger?await stmt("SELECT state FROM event_submission_intents WHERE task_id=?",id).first():null;
+  if(intent?.state==='CONFIRMED')o='SUBMITTED';
+  else if(intent||o==='SUBMITTED')o='SUBMISSION_UNCERTAIN';
+  const state=o==='SUBMITTED'?'BLOCKED':o==='READY_TO_SUBMIT'?'DRY_RUN_READY':actionOutcomes.has(o)?'ACTION_REQUIRED':knownBlocked.has(o)?'BLOCKED':o==='CANCELLED'?'CANCELLED':'UNKNOWN_OUTCOME';
+  const r=await stmt("UPDATE event_application_tasks SET state=?,outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND (launch_started=1 OR ? IN ('CANCELLED','STALE_VERIFICATION','RECOVERY_TAB_LOST','WORKER_ERROR','JOB_REVERIFICATION_FAILED','ALREADY_APPLIED')) RETURNING state",state,o,t,id,lease,t,o).first();return json(r?{state:r.state,outcome:o}:{error:'lease lost'},r?200:409);
  }
  return json({error:'unsupported action'},400);
 }
