@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {onRequest} from '../functions/_middleware.js';
+import {onRequestPost} from '../functions/api/worker/event-runtime.js';
+const env=()=>({EVENT_PREVIEW_ENABLED:'1',EVENT_OWNER_KEY:'O'.repeat(40),EVENT_WORKER_KEY:'W'.repeat(40),DASHBOARD_API_KEY:'root-control',RAILWAY_RUNNER_URL:'https://fixture.up.railway.app',RAILWAY_RUNNER_API_KEY:'R'.repeat(40),DB:{prepare(){throw Error('not expected')}}});
+test('independent worker key grants only the original event lease route',async()=>{
+ const e=env();let calls=0;
+ const run=(path,headers)=>onRequest({env:e,request:new Request('https://site.example'+path,{method:'POST',headers}),next:()=>{calls++;return Response.json({ok:true})}});
+ assert.equal((await run('/api/worker/event-preview',{'X-Event-Key':e.EVENT_WORKER_KEY})).status,200);
+ assert.equal((await run('/api/worker/event-preview',{'X-Event-Key':e.EVENT_OWNER_KEY,'X-API-Key':'root-control'})).status,401);
+ assert.equal((await run('/api/worker/event-runtime',{'X-Event-Key':e.EVENT_WORKER_KEY})).status,401);
+ assert.equal((await run('/api/worker/report',{'X-Event-Key':e.EVENT_WORKER_KEY})).status,401);
+ assert.equal(calls,1);
+});
+test('submission packets and arbitrary extra fields never reach the provider',async(t)=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected')});
+ const e=env();
+ for(const body of [{operation:'submit'},{operation:'fill_only',confirm_fill_only:true,private_bundle:'x',bundle_key:'a'.repeat(43)+'=',candidate:null,submit:true}]){
+  const response=await onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:JSON.stringify(body)})});
+  assert.equal(response.status,400);
+ }
+ assert.equal(calls,0);
+});
+test('owner and worker credentials must be distinct before accepting private state',async()=>{
+ const e=env();e.EVENT_OWNER_KEY=e.EVENT_WORKER_KEY;
+ const r=await onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:'{}'})});
+ assert.equal(r.status,503);
+});

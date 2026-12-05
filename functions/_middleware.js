@@ -53,7 +53,15 @@ export async function onRequest(context) {
   // Public read APIs and ordinary dashboard interactions intentionally remain public.
   // Internal runner callbacks/data sync use the integration key; only remote automation
   // actions use the owner's chosen password.
-  if (internalRoute) {
+  // Event workers have only their independent role credential. The original
+  // gateway still validates it and constrains actions to lease operations.
+  const eventWorker = pathname === "/api/worker/event-preview";
+  if (eventWorker) {
+    const key=env.EVENT_WORKER_KEY || "";
+    if (key.length<32) return unauthorized("Event worker credential not configured",503,cors);
+    if (!safeEqual(key,request.headers.get("X-Event-Key") || "")) return unauthorized("Invalid event worker key",401,cors);
+  }
+  if (internalRoute && !eventWorker) {
     const key = env.DASHBOARD_API_KEY || env.CLOUD_CONTROL_API_KEY || "";
     const supplied = request.headers.get("X-API-Key") || "";
     if (!key) return unauthorized("Internal API secret is not configured", 503, cors);
