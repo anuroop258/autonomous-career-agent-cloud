@@ -46,8 +46,8 @@ def select_candidate(private_dir,bundle,key):
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
-    # Both confirmed quarantined AiPrise vacancies, including URL aliases. Never retry.
-    if any(posting in str(row.get(k,'')).lower() for posting in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2') for k in ('job_url','target_url','job_key')):stats['quarantined']+=1;continue
+    # Exclude both quarantined vacancies and the completed review-ready vacancy. Never retry.
+    if any(posting in str(row.get(k,'')).lower() for posting in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2','41af4efa-a550-484e-afde-a9f5f3807eca') for k in ('job_url','target_url','job_key')):stats['quarantined']+=1;continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
@@ -75,7 +75,8 @@ def run(private_dir):
  tasks=audit.get('tasks',[])
  if not all(any(t.get('task_id')==task_id and t.get('state')=='BLOCKED' and t.get('outcome')=='SUBMISSION_UNCERTAIN' for t in tasks) for task_id in ('249589b6-0213-4005-8ab6-0e2e3c748701','4e96f6dd-65e5-48fc-854e-386efebc50ca')):raise RuntimeError('Both quarantines not verified')
  if any(t.get('state') in ('CLAIMED','QUEUED','UNKNOWN_OUTCOME') for t in tasks):raise RuntimeError('Existing active or uncertain task; no execution sent')
- print('BOTH_QUARANTINES_CONFIRMED_NO_RETRY')
+ if not any(t.get('task_id')=='7b3cf197-e8ca-48dd-b5a3-299acc218d94' and t.get('state')=='ACTION_REQUIRED' and t.get('outcome')=='ATS_REVIEW_READY' for t in tasks):raise RuntimeError('Prior review-ready task not verified; no execution sent')
+ print('ALL_PRIOR_ATTEMPTS_EXCLUDED')
  code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
@@ -92,7 +93,7 @@ def run(private_dir):
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
- print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
+ print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status','resume_preflight','human_handoff')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
  updated=result.get('private_bundle')
  if updated:
