@@ -1,7 +1,7 @@
 """Real headed Chromium + actual noVNC client, using only a local fixture."""
-import asyncio,os,sys,tempfile,zipfile,threading,time,socket,urllib.request,json
+import asyncio,os,sys,tempfile,zipfile,threading,time,socket,urllib.request,json,re
 from pathlib import Path
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright,expect
 import uvicorn
 from fastapi import FastAPI
 private=Path('private-data').resolve()
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as temp:
    assert (await context.request.get(origin+'/workspace/assets/core/rfb.js')).status==401
    url=ticket();page=await context.new_page()
    await page.goto(url)
-   await page.wait_for_function("document.getElementById('status').textContent.startsWith('Connected')",timeout=45000)
+   await expect(page.locator('#status')).to_have_text(re.compile(r'^Connected'),timeout=45000)
    await page.locator('#screen canvas').wait_for()
    assert await page.locator('#screen canvas').count()==1
    assert lane.locked()
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as temp:
    await page.keyboard.type('about:blank')
    await page.keyboard.press('Enter')
    await page.locator('#close').click()
-   await page.wait_for_function("document.getElementById('status').textContent==='Browser closed'",timeout=15000)
+   await expect(page.locator('#status')).to_have_text('Browser closed',timeout=15000)
    assert not lane.locked()
    assert (await context.request.get(origin+'/workspace/state')).status==401
    await browser.close()
