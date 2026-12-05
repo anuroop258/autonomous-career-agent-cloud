@@ -1,3 +1,4 @@
+import {normalizeManualTarget,matchesQuarantinedPosting} from '../../_lib/manual_job_identity.js';
 // Owner-only launch of the existing Railway browser workspace. No worker key or
 // session credential is ever returned except the short-lived, one-use fragment.
 const reply=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer'}});
@@ -13,7 +14,12 @@ export async function onRequestPost({request,env}){
  // lane fence and the D1 checks for active, queued or uncertain work below.
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Disable native portal execution before opening a manual browser'},409);
  let b;try{b=await request.json();}catch{return reply({detail:'Invalid request'},400);}
- if(!b||Object.keys(b).length!==1||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
+ if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['portal','job_url'].includes(k))||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
+ let jobUrl=null;
+ if(Object.hasOwn(b,'job_url')){
+  if(b.portal!=='blank'||!(jobUrl=normalizeManualTarget(b.job_url)))return reply({detail:'Use a supported exact HTTPS Ashby, Lever or Greenhouse job URL'},400);
+  if(!env.GH_DISPATCH_TOKEN||env.GH_REPO_OWNER!=='anuroop258'||env.GH_REPO_NAME!=='autonomous-career-agent-cloud')return reply({detail:'Exact URL execution workflow not configured'},503);
+ }
  try{
   const [control,legacy,event]=await Promise.all([
    env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),
@@ -22,10 +28,15 @@ export async function onRequestPost({request,env}){
   ]);
   if(!control||!legacy||!event)return reply({detail:'Execution ledger unavailable'},503);
   if(control.enabled||legacy.n||event.n)return reply({detail:'Stop automation and reconcile active tasks before opening a manual browser'},409);
-  const r=await fetch(runner+'/workspace/ticket',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(60000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({portal:b.portal})});
-  if(!r.ok)return reply({detail:r.status===409?'Browser is occupied or a launch ticket is already pending':'Private browser unavailable'},r.status===409?409:503);
+  if(jobUrl){
+   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
+   if(!history.success||!Array.isArray(history.results))return reply({detail:'Vacancy history unavailable'},503);
+   if(history.results.some(x=>matchesQuarantinedPosting(jobUrl,JSON.parse(x.payload))))return reply({detail:'Vacancy quarantined: previous submission outcome uncertain. Reconcile before retrying.'},409);
+  }
+  const r=await fetch(runner+'/workspace/ticket',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(60000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({portal:b.portal,...(jobUrl?{job_url:jobUrl}:{})})});
+  if(!r.ok)return reply({detail:r.status===409?'Browser is occupied: close a connected workspace or reconcile pending execution':'Private browser unavailable'},r.status===409?409:503);
   const data=await r.json();const u=new URL(data.url);
-  if(u.origin!==runner||u.pathname!=='/workspace/'||u.search||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||data.mode!=='manual_only')return reply({detail:'Invalid browser ticket'},503);
+  if(u.origin!==runner||u.pathname!=='/workspace/'||u.search||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||u.username||u.password||data.mode!==(jobUrl?'exact_fill_only':'manual_only')||!Number.isInteger(data.expires_in)||data.expires_in<1||data.expires_in>60)return reply({detail:'Invalid browser ticket'},503);
   return reply({url:u.href,mode:data.mode,expires_in:data.expires_in});
  }catch{return reply({detail:'Private browser unavailable'},503);}
 }
