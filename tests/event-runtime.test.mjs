@@ -26,3 +26,13 @@ test('owner and worker credentials must be distinct before accepting private sta
  const r=await onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:'{}'})});
  assert.equal(r.status,503);
 });
+test('an uncertain or previously launched task cannot be automatically restarted',async(t)=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected execution')});
+ for(const previous of [{state:'UNKNOWN_OUTCOME',launch_started:1,outcome:'LEASE_EXPIRED'},{state:'BLOCKED',launch_started:1,outcome:'JOB_REVERIFICATION_FAILED'},{state:'BLOCKED',launch_started:0,outcome:'SUBMISSION_UNCERTAIN'}]){
+  const e=env();e.DB={prepare(sql){return {bind(){return this},async first(){return sql.includes('WHERE job_key=')?{...previous,attempt:1,task_id:'existing',payload:'{}'}:{n:0}}}}};
+  const body={operation:'fill_only',confirm_fill_only:true,private_bundle:'encrypted-fixture',bundle_key:'a'.repeat(43)+'=',candidate:{job_key:'fixture'}};
+  const r=await onRequestPost({env:e,request:new Request('https://site.example/api/worker/event-runtime',{method:'POST',body:JSON.stringify(body)})});
+  assert.equal(r.status,409);
+ }
+ assert.equal(calls,0);
+});
