@@ -17,7 +17,7 @@ export async function onRequestPost({request,env}){
  if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['portal','job_url'].includes(k))||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
  let jobUrl=null;
  if(Object.hasOwn(b,'job_url')){
-  if(b.portal!=='blank'||!(jobUrl=normalizeManualTarget(b.job_url)))return reply({detail:'Use a supported exact HTTPS Ashby, Lever or Greenhouse job URL'},400);
+  if(b.portal!=='blank'||!(jobUrl=normalizeManualTarget(b.job_url)))return reply({detail:'Use an exact HTTPS posting from Ashby, Lever, Greenhouse, Workday, Workable or SmartRecruiters'},400);
   if(!env.GH_DISPATCH_TOKEN||env.GH_REPO_OWNER!=='anuroop258'||env.GH_REPO_NAME!=='autonomous-career-agent-cloud')return reply({detail:'Exact URL execution workflow not configured'},503);
  }
  try{
