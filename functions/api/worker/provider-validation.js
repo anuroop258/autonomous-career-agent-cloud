@@ -37,7 +37,7 @@ function bindingDiagnostics(env) {
   try { new Request("https://example.com", {redirect:"error"}); } catch { legacyRedirectSupported = false; }
   try { requestSpec("railway", env, "diagnostic-only"); railwayConfigured = true; } catch {}
   return {
-    revision: "provider-bindings-v3",
+    revision: "provider-bindings-v4",
     legacy_redirect_error_supported: legacyRedirectSupported,
     deployment_commit: /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || "") ? env.CF_PAGES_COMMIT_SHA : null,
     enable_flag_present: flag !== undefined,
@@ -55,29 +55,45 @@ export async function onRequestPost({request,env}) {
   let body;
   try {body=await request.json();} catch {return reply({detail:"Invalid JSON"},400);}
   if (!body || typeof body!=="object" || Array.isArray(body) ||
-      Object.keys(body).some(key=>!["provider","confirm_validation","resume_pre_dispatch_request_id"].includes(key)) ||
+      Object.keys(body).some(key=>!["provider","confirm_validation","resume_synthetic_request_id"].includes(key)) ||
       !PROVIDERS.has(body.provider) || body.confirm_validation!==true)
     return reply({detail:"Explicit provider and confirm_validation=true required; only synthetic validation is supported"},400);
   const provider=body.provider;
-  // One incident-specific recovery: the legacy runtime rejected redirect:"error"
-  // before network dispatch. Never generalize this to unknown network outcomes.
+  // Incident-specific recovery for this fixed synthetic-only fixture. Preserve prior
+  // outcomes in log_events; this route cannot invoke applications. No general failover.
   const recoveryId = "provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2";
-  const resume = body.resume_pre_dispatch_request_id !== undefined;
+  const resume = body.resume_synthetic_request_id !== undefined;
   let legacyRedirectRejected = false;
   try { new Request("https://example.com", {redirect:"error"}); } catch { legacyRedirectRejected = true; }
-  if (resume && (body.provider !== "railway" || body.resume_pre_dispatch_request_id !== recoveryId || !legacyRedirectRejected))
+  if (resume && (body.provider !== "railway" || body.resume_synthetic_request_id !== recoveryId || !legacyRedirectRejected))
     return reply({detail:"Pre-dispatch recovery is not established; no provider invoked"},409);
   const id=resume ? recoveryId : "provider-smoke-"+crypto.randomUUID();
   const stamp=new Date().toISOString();
   const day=stamp.slice(0,10);
   let spec;
   try {spec=requestSpec(provider,env,id);} catch(e) {return reply({detail:e.message},503);}
+  // Wake a sleeping Railway service with a read-only readiness probe first.
+  if (provider === "railway") {
+    try {
+      const readiness = await fetch(new URL("/health",spec.url), {redirect:"manual",signal:AbortSignal.timeout(90000)});
+      const health = readiness.ok ? await readiness.json() : null;
+      if (health?.status !== "ready" || health?.applications_enabled !== false)
+        return reply({detail:"Railway is not ready; no validation invoked"},503);
+    } catch { return reply({detail:"Railway readiness unavailable; no validation invoked"},503); }
+  }
   // Reserve before dispatch. The primary key prevents concurrent requests from using the same daily slot.
   // An ambiguous network result still consumes the slot. No automatic retry or provider switching.
   try {
-    const result=resume
-      ? await env.DB.prepare("UPDATE provider_validation_runs SET status='reserved',updated_at=? WHERE day_utc=? AND provider=? AND request_id=? AND status='unknown' AND http_status IS NULL").bind(stamp,day,provider,id).run()
-      : await env.DB.prepare("INSERT OR IGNORE INTO provider_validation_runs(day_utc,provider,request_id,status,created_at,updated_at) VALUES(?,?,?,'reserved',?,?)").bind(day,provider,id,stamp,stamp).run();
+    let result;
+    if (resume) {
+      const condition = "day_utc=? AND provider=? AND request_id=? AND status='unknown' AND (http_status IS NULL OR http_status=503)";
+      const results = await env.DB.batch([
+        env.DB.prepare("INSERT INTO log_events(run_id,event_type,platform,payload_json,created_at) SELECT request_id,'synthetic_validation_recovery',provider,json_object('prior_status',status,'prior_http_status',http_status,'prior_updated_at',updated_at,'scope','synthetic_only'),? FROM provider_validation_runs WHERE "+condition).bind(stamp,day,provider,id),
+        env.DB.prepare("UPDATE provider_validation_runs SET status='reserved',http_status=NULL,updated_at=? WHERE "+condition).bind(stamp,day,provider,id)
+      ]);
+      if (!results.every(r=>r.success)) throw new Error("Recovery audit failed");
+      result=results[1];
+    } else result=await env.DB.prepare("INSERT OR IGNORE INTO provider_validation_runs(day_utc,provider,request_id,status,created_at,updated_at) VALUES(?,?,?,'reserved',?,?)").bind(day,provider,id,stamp,stamp).run();
     if (!result.success) return reply({detail:"Validation ledger rejected the reservation"},503);
     if (result.meta?.changes!==1) return reply({detail:"Daily validation slot already used; inspect the ledger before another attempt"},409);
   } catch {return reply({detail:"Validation ledger unavailable; no provider invoked"},503);}
