@@ -32,6 +32,20 @@ with tempfile.TemporaryDirectory(prefix='career-real-preflight-') as tmp:
  with tempfile.TemporaryDirectory(prefix='career-roundtrip-') as out:
   target=Path(out);restore(snapshot(root,key),key,target)
   assert {p.relative_to(target).as_posix():digest(p) for p in private_bundle.collect_files(target)}==after
+ # Fault-inject persistent OSError using actual restored bundle and prove recovery.
+ from unittest.mock import patch
+ import durable_snapshot as ds
+ with patch.object(ds,'snapshot',side_effect=ds.SnapshotError('member_read','sqlite_sidecar',5)):
+  recovery,error=ds.capture(root,key,original.decode('ascii'),'fixture-snapshot',b'fixture diagnostic','ATS_REVIEW_READY')
+ assert error.errno==5
+ with tempfile.TemporaryDirectory(prefix='career-recovery-') as out:
+  target=Path(out);restore(recovery,key,target)
+  for name,h in before.items():assert digest(target/name)==h
+  proof=Fernet(key.encode()).decrypt((target/'cloud_private'/'diagnostics'/'fixture-snapshot.enc').read_bytes())
+  assert proof==b'fixture diagnostic'
+  meta=json.loads(Fernet(key.encode()).decrypt((target/'cloud_private'/'diagnostics'/'fixture-snapshot-snapshot.enc').read_bytes()))
+  assert meta['snapshot_status']=='INCOMPLETE_BASELINE_PRESERVED' and meta['original_outcome']=='ATS_REVIEW_READY' and meta['errno']==5
+  print('REAL_BUNDLE_FAILURE_RECOVERY',json.dumps({'baseline_files_preserved':len(before),'diagnostic_verified':True,'exact_errno_retained':True,'original_outcome_retained':True,'application_replayed':False,'original_ciphertext_unchanged':bundle.read_bytes()==original}))
  import fitz
  with fitz.open(root/'resume'/'resume.pdf') as doc:pages=len(doc)
  print('REAL_PRIVATE_PREFLIGHT',json.dumps({'master':result,'page_count':pages,'previous_files_preserved':len(before),'roundtrip_exact':True,'master_latex_present':(root/'resume'/'master_resume.tex').is_file(),'profile_exists':(root/'profile.json').is_file(),'diagnostic_retained':(root/'cloud_private'/'diagnostics'/'4e96f6dd-65e5-48fc-854e-386efebc50ca.enc').is_file(),'original_encrypted_bundle_unchanged':True,'applications_submitted':0},sort_keys=True))
