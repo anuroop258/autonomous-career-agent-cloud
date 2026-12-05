@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -1695,6 +1695,108 @@ def automation_status():
                 "log_file": None, "runs": runs, "tasks": tasks, "worker": {k: v for k, v in worker.items() if not k.startswith("_")}}
     _refresh_run_state()
     return RUN_STATE
+
+
+# Owner-local operations. Never expose browser cookies, keys, or CDP over the public website.
+def _require_local_control(request: Request) -> None:
+    if CLOUD_MODE or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Local Windows workspace only")
+    if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise HTTPException(status_code=403, detail="Loopback host required")
+    origin = request.headers.get("origin")
+    if origin not in {"http://127.0.0.1:5175", "http://localhost:5175", "http://127.0.0.1:8001", "http://localhost:8001"}:
+        raise HTTPException(status_code=403, detail="Local workspace origin required")
+
+LOCAL_CONTROL_LOCK = threading.RLock()
+
+@app.post("/api/local/automation/start/{portal}")
+def start_local_portal(portal: str, request: Request):
+    _require_local_control(request)
+    if portal not in PORTAL_LAUNCH:
+        raise HTTPException(status_code=400, detail="Unknown portal")
+    with LOCAL_CONTROL_LOCK:
+        _refresh_run_state()
+        port = int(_portal_config(portal)["cdp_port"])
+        for other in RUN_PROCESSES:
+            if other != portal and int(_portal_config(other)["cdp_port"]) == port:
+                raise HTTPException(status_code=409, detail="Another portal is using this browser lane")
+        if not _port_open(port):
+            raise HTTPException(status_code=409, detail="Open the portal browser and sign in first")
+        result = _start_one(portal)
+        _refresh_run_state()
+        return {"ok": True, "portal": portal, "already_running": result["already_running"]}
+
+@app.post("/api/local/automation/stop/{portal}")
+def stop_local_portal(portal: str, request: Request):
+    _require_local_control(request)
+    if portal not in PORTAL_LAUNCH:
+        raise HTTPException(status_code=400, detail="Unknown portal")
+    with LOCAL_CONTROL_LOCK:
+        _refresh_run_state()
+        proc = RUN_PROCESSES.get(portal)
+        if proc is None:
+            raise HTTPException(status_code=409, detail="Selected portal is not running")
+        rc = _stop_one_process(portal, proc)
+        _refresh_run_state()
+        return {"ok": True, "portal": portal, "returncode": rc}
+
+@app.post("/api/local/browser/launch/{portal}")
+def launch_local_portal(portal: str, request: Request):
+    _require_local_control(request)
+    if portal not in PORTAL_LAUNCH:
+        raise HTTPException(status_code=400, detail="Unknown portal")
+    return launch_portal(LaunchBody(portal=portal))
+
+@app.post("/api/local/browser/capture/{portal}")
+def capture_local_session(portal: str, request: Request):
+    """Use the existing exporter; encrypt immediately. Never return state to frontend."""
+    _require_local_control(request)
+    if portal not in PORTAL_LAUNCH:
+        raise HTTPException(status_code=400, detail="Unknown portal")
+    import io
+    import tempfile
+    import zipfile
+    from cryptography.fernet import Fernet
+    try:
+        cipher = Fernet(os.environ["CAREER_AGENT_PRIVATE_BUNDLE_KEY"].encode("ascii"))
+    except (KeyError, ValueError, UnicodeError):
+        raise HTTPException(status_code=503, detail="Existing private bundle encryption key is not configured locally")
+    with LOCAL_CONTROL_LOCK:
+        _refresh_run_state()
+        port = int(_portal_config(portal)["cdp_port"])
+        if any(int(_portal_config(p)["cdp_port"]) == port for p in RUN_PROCESSES):
+            raise HTTPException(status_code=409, detail="Stop the portal using this browser lane before capture")
+        if not _port_open(port):
+            raise HTTPException(status_code=409, detail="Open the selected portal browser and log in first")
+        try:
+            with tempfile.TemporaryDirectory(prefix="career-session-") as temp:
+                state = Path(temp) / "state.json"
+                result = subprocess.run([sys.executable, str(ROOT / "tools" / "export_cloud_session_local.py"), portal, "--output", str(state)], cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                if result.returncode or not state.is_file() or not state.stat().st_size:
+                    raise HTTPException(status_code=409, detail="Portal session capture failed; confirm sign-in")
+                raw = state.read_bytes()
+                if len(raw) > 1_500_000:
+                    raise HTTPException(status_code=413, detail="Session state exceeds size limit")
+                payload = io.BytesIO()
+                with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr(f"cloud_private/sessions/{portal}.json", raw)
+                out = ROOT / "cloud_private" / "session_exports"
+                out.mkdir(parents=True, exist_ok=True)
+                try: out.chmod(0o700)
+                except OSError: pass
+                target = out / f"{portal}.enc"
+                with tempfile.NamedTemporaryFile(dir=out, delete=False) as f:
+                    pending = Path(f.name)
+                    f.write(cipher.encrypt(payload.getvalue()))
+                try:
+                    os.replace(pending, target)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return {"ok": True, "portal": portal, "status": "encrypted_local", "cloud_imported": False}
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=500, detail="Encrypted capture failed; cloud state unchanged")
 
 
 # ------------------------------------------------------------------ logs
