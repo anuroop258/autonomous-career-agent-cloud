@@ -1,3 +1,4 @@
+import {extendedManualIdentity,matchesQuarantinedPosting} from './manual_job_identity.js';
 // Dry-run-only exact vacancy delivery. Retry only a proven pre-launch CDP outage.
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 const ports={naukri:9222,indeed:9222,linkedin:9232};
@@ -22,6 +23,12 @@ export async function normalize(job,env){
  if(!Number.isFinite(v)||!Number.isFinite(f)||v<f||v>t+60000||v<t-15*60000)throw Error('stale or invalid verification');
  // Explicit trusted owner attestation; not a claim that this gateway fetched the vacancy.
  if(job.eligible!==true||job.verified!==true)throw Error('verification and eligibility required');
+ const ext=extendedManualIdentity(job.target_url);
+ if(ext&&job.job_key.startsWith('manual-hosted:')){
+  const source=extendedManualIdentity(job.job_url);
+  if(!source||source.id!==ext.id||job.source!==ext.provider||job.job_key!=='manual-hosted:'+ext.provider+':'+await sha(ext.id.split(':').join('\n'))||job.event_id!=='manual-verified-'+job.job_key||job.profile_platform!=='naukri')throw Error('invalid hosted manual identity');
+  hosts.add(new URL(job.job_url).hostname);hosts.add(new URL(job.target_url).hostname);
+ }
  const p={schema_version:1,source:job.source,event_id:job.event_id,job_key:job.job_key,title:job.title,company:job.company,job_url:validUrl(job.job_url,hosts),target_url:validUrl(job.target_url,hosts),profile_platform:job.profile_platform,first_seen_at:job.first_seen_at,verified_at:job.verified_at,mode:'dry_run'};
  if(['published_at','bounded_new_listing'].includes(job.freshness_basis))p.freshness_basis=job.freshness_basis;
  return p;
@@ -85,9 +92,10 @@ export async function handle({request,env},role){
   if(!['manual','continuous'].includes(origin))return json({error:'invalid origin'},400);
   if(origin==='continuous'&&!(await stmt('SELECT enabled FROM event_automation_control WHERE singleton=1').first())?.enabled)return json({error:'continuous paused'},409);
   let p;try{p=await normalize(b.job,env)}catch(e){return json({error:e.message},400)}
+  if(origin!=='manual'&&p.job_key.startsWith('manual-hosted:'))return json({error:'Hosted explicit URL requires manual origin'},400);
   const quarantined=await stmt("SELECT job_key,payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
   for(const q of quarantined.results){const old=JSON.parse(q.payload),id=ashbyPostingId(old.target_url);
-   if(q.job_key===p.job_key||p.job_url===old.job_url||p.target_url===old.target_url||(id&&(p.job_url.toLowerCase().includes(id)||p.target_url.toLowerCase().includes(id))))return json({error:'Vacancy quarantined; no retry or duplicate execution'},409);}
+   if(q.job_key===p.job_key||matchesQuarantinedPosting(p.target_url,old)||matchesQuarantinedPosting(p.job_url,old)||p.job_url===old.job_url||p.target_url===old.target_url||(id&&(p.job_url.toLowerCase().includes(id)||p.target_url.toLowerCase().includes(id))))return json({error:'Vacancy quarantined; no retry or duplicate execution'},409);}
   const payload=JSON.stringify(p),hash=await sha(payload),id=crypto.randomUUID(),t=now();
   // INSERT and receipt in one D1 transaction. Conditional receipt protects against
   // identity conflicts even when simultaneous requests race.
