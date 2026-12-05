@@ -40,12 +40,14 @@ def select_candidate(private_dir,bundle,key):
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   matcher=JDMatcher(root)
   import re
-  stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0)
+  stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0,quarantined=0)
   for b in cfg['boards']:
    try:rows=parse(b['provider'],b['board'],b['company'],fetch_json(endpoint(b['provider'],b['board'])),set(b['approved_hosts']))
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
+    # Confirmed quarantined AiPrise vacancy, including URL aliases. Do not retry.
+    if any('3763c791-a387-4078-9ca4-00cbfbf9b1a6' in str(row.get(k,'')).lower() for k in ('job_url','target_url','job_key')):stats['quarantined']+=1;continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
@@ -68,6 +70,12 @@ def select_candidate(private_dir,bundle,key):
 def run(private_dir):
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
  control=os.environ['CLOUD_CONTROL_API_KEY']
+ code,audit=api(ORIGIN+'/api/worker/event-runtime?audit=1',token=control,control=True)
+ if code!=200 or audit.get('mode')!='read_only_reconciliation' or audit.get('applications_enabled') is not False:raise RuntimeError('Ledger unavailable; no execution sent')
+ tasks=audit.get('tasks',[])
+ if not any(t.get('task_id')=='249589b6-0213-4005-8ab6-0e2e3c748701' and t.get('state')=='BLOCKED' and t.get('outcome')=='SUBMISSION_UNCERTAIN' for t in tasks):raise RuntimeError('Quarantine not verified')
+ if any(t.get('state') in ('CLAIMED','QUEUED','UNKNOWN_OUTCOME') for t in tasks):raise RuntimeError('Existing active or uncertain task; no execution sent')
+ print('QUARANTINE_CONFIRMED_NO_RETRY')
  code,ready=api(ORIGIN+'/api/worker/event-runtime',token=control,control=True)
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
@@ -75,12 +83,12 @@ def run(private_dir):
  if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
  candidate=None
  if ready.get('queued_tasks',0):
-  print('DRAIN_EXISTING_QUEUED_TASK_NO_NEW_ENQUEUE')
+  raise RuntimeError('Unexpected existing queue; no execution sent')
  else:
   with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key)
   print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate and not ready.get('queued_tasks',0):
-  print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 2
+  print('NO_NEW_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 0
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
@@ -91,6 +99,12 @@ def run(private_dir):
   from verify_private_state import verify
   with tempfile.TemporaryDirectory(prefix='career-state-check-') as tmp:
    encrypted=Path(tmp)/'updated.enc';encrypted.write_text(updated,encoding='ascii')
+   # Use the matching deployed private-bundle allowlist, including encrypted diagnostics/checkpoints.
+   import importlib.util
+   import verify_private_state
+   spec=importlib.util.spec_from_file_location('deployed_private_bundle',private_dir/'runner'/'private_bundle.py')
+   module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+   verify_private_state.private_bundle=module
    with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):verify(encrypted,key.encode('ascii'))
   # Contents SHA and branch commit are both optimistic guards against stale writes.
   token=os.environ['CAREER_AGENT_DATA_TOKEN']

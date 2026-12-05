@@ -1,0 +1,37 @@
+name: Next independent Railway fill-only verification
+on:
+  push:
+    branches: [verify/next-railway-fill-20261205]
+    paths: ['.github/workflows/event-fill-only-once.yml','tools/event_runtime_bootstrap.py']
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-cloud-browser
+  cancel-in-progress: false
+jobs:
+  bounded-fill:
+    if: github.repository == 'anuroop258/autonomous-career-agent-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install cryptography
+      - name: Restore encrypted state, independently verify a role, invoke bounded private worker
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+          CAREER_AGENT_DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: python tools/event_runtime_bootstrap.py --private-dir private-data
