@@ -1,0 +1,32 @@
+name: Read-only visible execution readiness
+on:
+  push:
+    branches: [audit/live-selection-readiness-20261205]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check deployed controller and prior selected vacancy without writes
+        env:
+          CONTROL: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          origin='https://autonomous-career-agent-cloud.pages.dev'
+          for label,path in [('selection','/api/worker/event-runtime?selection=1'),('migration','/api/worker/migration-021')]:
+              req=urllib.request.Request(origin+path,headers={'X-API-Key':os.environ['CONTROL'],'User-Agent':'CareerAgent-bounded-fill','Accept':'application/json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=65) as r:
+                      status=r.status; d=json.load(r)
+              except urllib.error.HTTPError as e:
+                  status=e.code; d={}
+              if label=='selection':
+                  rows=d.get('selection_exclusions')
+                  match=any('4eccaf98-ba19-42ea-b040-e0976d4dadfe' in str(x.get('job_url','')) or '4eccaf98-ba19-42ea-b040-e0976d4dadfe' in str(x.get('target_url','')) for x in rows or [])
+                  print('DEPLOYED_SELECTION_READINESS',json.dumps({'status':status,'ready':d.get('ready'),'selection_history_supported':isinstance(rows,list),'selection_count':len(rows) if isinstance(rows,list) else None,'previous_hevo_task':match,'queued_tasks':d.get('queued_tasks'),'claimed_tasks':d.get('claimed_tasks')}))
+              else:
+                  print('MIGRATION_READINESS',json.dumps({'http_status':status,'response_keys':sorted(d.keys())}))
+          PY
