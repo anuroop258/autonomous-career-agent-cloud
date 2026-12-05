@@ -1,0 +1,39 @@
+name: Bounded execution reconciliation
+on:
+  pull_request:
+    paths:
+      - 'functions/api/worker/event-runtime.js'
+      - 'tests/bounded-usage.test.mjs'
+      - '.github/workflows/bounded-reconciliation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-default-type=module --test tests/event-runtime.test.mjs tests/bounded-usage.test.mjs tests/test_event_preview_gateway.mjs
+  audit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read existing task ledger and Apify balance, without running an Actor
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?audit=1',headers={'X-API-Key':os.environ['CONTROL_KEY'],'User-Agent':'CareerAgent-reconciliation'})
+          with urllib.request.build_opener(NoRedirect()).open(req,timeout=60) as r:
+              d=json.loads(r.read(200000))
+          assert d.get('mode')=='read_only_reconciliation' and d.get('applications_enabled') is False
+          print('RECONCILIATION',json.dumps(d,sort_keys=True))
+          PY
