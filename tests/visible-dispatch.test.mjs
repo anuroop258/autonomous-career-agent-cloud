@@ -25,3 +25,22 @@ test('quarantined Ashby application URL stops before browser availability or dis
  const r=await onRequestPost({env,request:new Request('https://fixture.test',{method:'POST',headers:{Authorization:'Bearer '+key},body:JSON.stringify({workspace_id:'a'.repeat(32),job_url:ai+'/application'})})});
  assert.equal(r.status,409);assert.equal((await r.json()).code,'SUBMISSION_UNCERTAIN');assert.equal(remote,0);
 });
+
+import {onRequestPost as openWorkspace} from '../functions/api/owner/browser-workspace.js';
+const workspaceOrigin='https://fixture.test';
+const workspaceRunner='https://autonomous-career-agent-private-data-production.up.railway.app';
+function workspaceEnv({native='0',enabled=0,legacy=0,event=0}={}){
+ return {AUTOMATION_PASSWORD:'fixture-password',RAILWAY_RUNNER_API_KEY:'k'.repeat(40),RAILWAY_RUNNER_URL:workspaceRunner,EVENT_PREVIEW_ENABLED:'1',APIFY_VALIDATION_TOKEN:'fixture-token',OWNER_NATIVE_PORTAL_RUNS_ENABLED:native,DB:{prepare(sql){return {first:async()=>sql.startsWith('SELECT enabled')?{enabled}:sql.includes('FROM event_application_tasks')?{n:event}:{n:legacy}}}}};
+}
+function workspaceRequest(){return new Request(workspaceOrigin+'/api/owner/browser-workspace',{method:'POST',headers:{Origin:workspaceOrigin,'X-Automation-Password':'fixture-password'},body:JSON.stringify({portal:'blank'})})}
+test('private Chrome launches with idle configured Apify alternative',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async(url,opts)=>{calls++;assert.equal(url,workspaceRunner+'/workspace/ticket');assert.equal(opts.redirect,'manual');return Response.json({url:workspaceRunner+'/workspace/#'+'a'.repeat(50),mode:'manual_only',expires_in:60})});
+ const res=await openWorkspace({request:workspaceRequest(),env:workspaceEnv()});assert.equal(res.status,200);assert.equal(calls,1);
+});
+test('private Chrome retains native, continuous, legacy and uncertain event execution fences',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected launch')});
+ for(const cfg of [{native:'1'},{enabled:1},{legacy:1},{event:1}]){
+  const res=await openWorkspace({request:workspaceRequest(),env:workspaceEnv(cfg)});assert.equal(res.status,409);
+ }
+ assert.equal(calls,0);
+});
