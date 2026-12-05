@@ -79,7 +79,7 @@ type CDP=Record<string,{connected:boolean;port:number}>;
 export function LocalAutomation(){
  const [key,setKey]=useState(""),[status,setStatus]=useState<LocalState|null>(null),[cdp,setCDP]=useState<CDP|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
  const base=window.location.port==="8001"?"":localUrl;
- const headers=key?{"X-API-Key":key}:{};
+ const headers:Record<string,string>=key?{"X-API-Key":key}:{};
  async function refresh(){try{const [s,c]=await Promise.all([jsonReq<LocalState>(base+"/api/automation/status",headers),jsonReq<CDP>(base+"/api/cdp/status",headers)]);setStatus(s);setCDP(c);setError("");}catch(e){setStatus(null);setCDP(null);setError(e instanceof Error?e.message:String(e));}}
  async function action(p:Portal,what:"start"|"stop"|"launch"|"capture"|"continue"){
   if(what==="start"&&!window.confirm(`Start your existing local ${titles[p]} engine? It may submit applications according to local configuration.`))return;

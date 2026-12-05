@@ -16,9 +16,12 @@ function authorize(request,env) {
 }
 export async function onRequestGet({request,env}) {
   const denied=authorize(request,env); if(denied) return denied;
-  const upstream=await readValidation({env});
-  if(!upstream.ok) return reply({detail:"Provider validation ledger unavailable"},upstream.status);
-  const ledger=await upstream.json();
+  // Diagnostics are secondary; their availability must never block the operational UI.
+  let ledger={runs:[],diagnostics:null},validationAvailable=false;
+  try {
+    const upstream=await readValidation({env});
+    if(upstream.ok){ledger=await upstream.json();validationAvailable=true;}
+  } catch {}
   const configured={
     github:Boolean(env.GH_REPO_OWNER==="anuroop258" && env.GH_REPO_NAME==="autonomous-career-agent-cloud" && env.GH_DISPATCH_TOKEN),
     apify:Boolean(/^[A-Za-z0-9]{17}$/.test(env.APIFY_VALIDATION_ACTOR_ID||"") && env.APIFY_VALIDATION_TOKEN),
@@ -50,7 +53,7 @@ export async function onRequestGet({request,env}) {
     }
   } catch {}
   return reply({mode:"validation_only",applications_enabled:false,validation_enabled:env.PROVIDER_VALIDATION_ENABLED==="1",utc_day:new Date().toISOString().slice(0,10),
-    providers:configured,runs,tasks,queue_available:queueAvailable,credits_measured:false,
+    providers:configured,runs,tasks,queue_available:queueAvailable,credits_measured:false,validation_available:validationAvailable,
     automatic_scheduling_enabled:false,native_portals:portalReadiness(env)});
 }
 export async function onRequestPost({request,env}) {
