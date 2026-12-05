@@ -97,7 +97,6 @@ def run(private_dir,workspace_id=None,dispatch_id=None):
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
  if code!=200:raise RuntimeError('Acknowledgement uncertain; do not retry execution')
- if dispatch_id and (result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME'):raise RuntimeError('Continuous execution outcome uncertain')
  updated=result.get('private_bundle')
  if updated:
   from verify_private_state import verify
@@ -124,6 +123,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None):
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
  visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required')
  if dispatch_id:
+  if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
   # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
   if result.get('outcome') in ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION') or result.get('status')=='IDLE':return 0
   if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated:return 0

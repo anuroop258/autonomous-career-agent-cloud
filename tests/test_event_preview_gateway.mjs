@@ -103,3 +103,19 @@ test('expired, cancelled or mismatched human pause cannot resume',async()=>{
   assert.equal(r.status,409);
  }
 });
+
+// Scope must not consume an independent manual vacancy or weaken the existing lease/freshness fence.
+test('continuous-only claim never consumes manual work, even with both queued',async()=>{
+ const f=fixture();const manual=await f.call('owner',{action:'enqueue',job:f.job});
+ assert.equal((await f.call('worker',{action:'claim',worker:'continuous',origin:'continuous'})).body.task,null);
+ assert.equal((await f.call('worker',{action:'claim',worker:'continuous',origin:'invalid'})).status,400);
+ await f.call('owner',{action:'set_continuous',enabled:true});
+ const second={...f.job,job_key:'official:board:2',event_id:'e2',job_url:f.job.job_url+'2',target_url:f.job.target_url+'2'};
+ const q=await f.call('owner',{action:'enqueue',origin:'continuous',job:second});assert.equal(q.status,202);
+ const c=(await f.call('worker',{action:'claim',worker:'continuous',origin:'continuous'})).body.task;assert.equal(c.task_id,q.body.task_id);assert.equal(c.origin,'continuous');
+ const x={task_id:c.task_id,lease:c.lease};assert.equal((await f.call('worker',{action:'begin',...x})).status,409);
+ assert.equal((await f.call('worker',{action:'claim',worker:'other'})).body.task,null);
+ assert.equal(f.db.prepare('SELECT state FROM event_application_tasks WHERE task_id=?').get(manual.body.task_id).state,'QUEUED');
+ await f.call('worker',{action:'finish',outcome:'JOB_REVERIFICATION_FAILED',...x});
+ assert.equal((await f.call('worker',{action:'claim',worker:'manual'})).body.task.task_id,manual.body.task_id);
+});
