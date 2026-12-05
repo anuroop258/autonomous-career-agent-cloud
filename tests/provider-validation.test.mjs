@@ -42,7 +42,7 @@ test("GitHub is accepted not passed and never confirms submission",async(t)=>{
   const env=envFor();
   t.mock.method(globalThis,"fetch",async(url,options)=>{
     assert.match(url,/free-cloud-run\.yml\/dispatches$/);
-    assert.equal(options.redirect,"error");
+    assert.equal(options.redirect,"manual");
     const b=JSON.parse(options.body);
     assert.equal(b.inputs.operation,"smoke_test");
     assert.equal(b.inputs.confirm_submit,"NO");
@@ -124,4 +124,44 @@ test("non-exact enable flags remain disabled before reservation or dispatch",asy
     assert.equal(env.DB.rows.size,0);
   }
   assert.equal(calls,0);
+});
+
+test("redirects never forward credentials or count as a successful validation",async(t)=>{
+  const env=envFor();let calls=0;
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    calls++;assert.equal(options.redirect,"manual");
+    return new Response(null,{status:302,headers:{Location:"https://unapproved.example"}});
+  });
+  const response=await invoke(env,valid("railway"));
+  assert.equal(response.status,502);assert.equal((await response.json()).status,"unknown");assert.equal(calls,1);
+  assert.equal((await invoke(env,valid("railway"))).status,409);
+});
+test("arbitrary recovery identifiers cannot bypass the daily reservation",async(t)=>{
+  const env=envFor();let calls=0;t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("unexpected")});
+  assert.equal((await invoke(env,{...valid("railway"),resume_pre_dispatch_request_id:"arbitrary"})).status,409);
+  assert.equal((await invoke(env,{...valid("github"),resume_pre_dispatch_request_id:"provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2"})).status,409);
+  assert.equal(calls,0);assert.equal(env.DB.rows.size,0);
+});
+
+test("proven legacy pre-dispatch recovery claims one existing row atomically and retains its identity",async(t)=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE provider_validation_runs(day_utc TEXT,provider TEXT,request_id TEXT UNIQUE,status TEXT,http_status INTEGER,created_at TEXT,updated_at TEXT,PRIMARY KEY(day_utc,provider))");
+  const env=envFor(),day=new Date().toISOString().slice(0,10),id="provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2";
+  db.prepare("INSERT INTO provider_validation_runs VALUES(?,?,?,'unknown',NULL,'original-created','original-updated')").run(day,"railway",id);
+  env.DB={prepare(sql){return{bind(...args){return{async run(){return{success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}}};
+  const NativeRequest=globalThis.Request;
+  t.after(()=>{globalThis.Request=NativeRequest});
+  globalThis.Request=class extends NativeRequest {
+    constructor(url,options){if(options?.redirect==="error")throw new TypeError("Unsupported redirect mode");super(url,options)}
+  };
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async(url,options)=>{calls++;assert.equal(options.redirect,"manual");return Response.json({status:"VALIDATION_PASSED",applications_submitted:0})});
+  const body={...valid("railway"),resume_pre_dispatch_request_id:id};
+  const responses=await Promise.all([invoke(env,body),invoke(env,body)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);assert.equal(calls,1);
+  const row=db.prepare("SELECT * FROM provider_validation_runs").get();
+  assert.equal(row.request_id,id);assert.equal(row.created_at,"original-created");assert.equal(row.status,"passed");
+  assert.equal((await invoke(env,body)).status,409);assert.equal(calls,1);
 });

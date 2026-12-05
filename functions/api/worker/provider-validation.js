@@ -37,7 +37,7 @@ function bindingDiagnostics(env) {
   try { new Request("https://example.com", {redirect:"error"}); } catch { legacyRedirectSupported = false; }
   try { requestSpec("railway", env, "diagnostic-only"); railwayConfigured = true; } catch {}
   return {
-    revision: "provider-bindings-v2",
+    revision: "provider-bindings-v3",
     legacy_redirect_error_supported: legacyRedirectSupported,
     deployment_commit: /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || "") ? env.CF_PAGES_COMMIT_SHA : null,
     enable_flag_present: flag !== undefined,
@@ -55,11 +55,19 @@ export async function onRequestPost({request,env}) {
   let body;
   try {body=await request.json();} catch {return reply({detail:"Invalid JSON"},400);}
   if (!body || typeof body!=="object" || Array.isArray(body) ||
-      Object.keys(body).some(key=>!["provider","confirm_validation"].includes(key)) ||
+      Object.keys(body).some(key=>!["provider","confirm_validation","resume_pre_dispatch_request_id"].includes(key)) ||
       !PROVIDERS.has(body.provider) || body.confirm_validation!==true)
     return reply({detail:"Explicit provider and confirm_validation=true required; only synthetic validation is supported"},400);
   const provider=body.provider;
-  const id="provider-smoke-"+crypto.randomUUID();
+  // One incident-specific recovery: the legacy runtime rejected redirect:"error"
+  // before network dispatch. Never generalize this to unknown network outcomes.
+  const recoveryId = "provider-smoke-290e6db8-2b29-4218-a593-4a6b6821a0a2";
+  const resume = body.resume_pre_dispatch_request_id !== undefined;
+  let legacyRedirectRejected = false;
+  try { new Request("https://example.com", {redirect:"error"}); } catch { legacyRedirectRejected = true; }
+  if (resume && (body.provider !== "railway" || body.resume_pre_dispatch_request_id !== recoveryId || !legacyRedirectRejected))
+    return reply({detail:"Pre-dispatch recovery is not established; no provider invoked"},409);
+  const id=resume ? recoveryId : "provider-smoke-"+crypto.randomUUID();
   const stamp=new Date().toISOString();
   const day=stamp.slice(0,10);
   let spec;
@@ -67,16 +75,19 @@ export async function onRequestPost({request,env}) {
   // Reserve before dispatch. The primary key prevents concurrent requests from using the same daily slot.
   // An ambiguous network result still consumes the slot. No automatic retry or provider switching.
   try {
-    const result=await env.DB.prepare("INSERT OR IGNORE INTO provider_validation_runs(day_utc,provider,request_id,status,created_at,updated_at) VALUES(?,?,?,'reserved',?,?)").bind(day,provider,id,stamp,stamp).run();
+    const result=resume
+      ? await env.DB.prepare("UPDATE provider_validation_runs SET status='reserved',updated_at=? WHERE day_utc=? AND provider=? AND request_id=? AND status='unknown' AND http_status IS NULL").bind(stamp,day,provider,id).run()
+      : await env.DB.prepare("INSERT OR IGNORE INTO provider_validation_runs(day_utc,provider,request_id,status,created_at,updated_at) VALUES(?,?,?,'reserved',?,?)").bind(day,provider,id,stamp,stamp).run();
     if (!result.success) return reply({detail:"Validation ledger rejected the reservation"},503);
     if (result.meta?.changes!==1) return reply({detail:"Daily validation slot already used; inspect the ledger before another attempt"},409);
   } catch {return reply({detail:"Validation ledger unavailable; no provider invoked"},503);}
   let status="unknown", http=null;
   try {
-    const response=await fetch(spec.url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(spec.timeout),
+    const response=await fetch(spec.url,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(spec.timeout),
       headers:{Authorization:"Bearer "+spec.key,Accept:"application/json","Content-Type":"application/json","User-Agent":"careeragent-cloud-validation"},body:JSON.stringify(spec.body)});
     http=response.status;
-    if (provider==="github" && http===204) status="accepted";
+    if ([301,302,303,307,308].includes(http)) status="unknown"; // Never follow or forward the key.
+    else if (provider==="github" && http===204) status="accepted";
     else if (provider!=="github" && response.ok) {
       const result=await response.json();
       status=result?.status==="VALIDATION_PASSED" && result?.applications_submitted===0 ? "passed" : "failed";
