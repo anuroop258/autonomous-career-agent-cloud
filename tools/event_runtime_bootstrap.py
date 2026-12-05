@@ -40,25 +40,30 @@ def select_candidate(private_dir,bundle,key):
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   matcher=JDMatcher(root)
   import re
+  stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0)
   for b in cfg['boards']:
    try:rows=parse(b['provider'],b['board'],b['company'],fetch_json(endpoint(b['provider'],b['board'])),set(b['approved_hosts']))
-   except Exception:continue
+   except Exception:stats['boards_failed']+=1;continue
+   stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
+    stats['location_pass']+=1
     result=matcher.match(row['title'],row['description'])
     if result.get('eligible') is not True or result.get('experience_ok') is not True or result.get('score',0)<55:continue
+    stats['matcher_pass']+=1
     # Explicit one-off manual-role verification, not continuous freshness evidence.
     # Use only clearly full-time postings; never relax the continuous feed policy.
     employment=str(row.get('employment_type') or '').casefold().replace('-',' ')
     if 'full time' not in employment and not re.search(r'full[ -]time',row['description'],re.I):continue
+    stats['full_time_pass']+=1
     stamp=datetime.now(timezone.utc).isoformat()
     candidate={k:row[k] for k in ('source','job_key','title','company','job_url','target_url')}
     candidate.update(schema_version=1,event_id='manual-verified-'+row['job_key'],profile_platform='naukri',first_seen_at=stamp,verified_at=stamp,eligible=True,verified=True)
-    if prior_application(root,candidate):continue
-    return candidate
+    if prior_application(root,candidate):stats['prior_application']+=1;continue
+    return candidate,stats
    time.sleep(.5)
- return None
+ return None,stats
 
 def run(private_dir):
  key=os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY']
@@ -67,7 +72,8 @@ def run(private_dir):
  print('BOUNDED_RUNTIME_PREFLIGHT',code,json.dumps(ready,sort_keys=True))
  if code!=200 or ready.get('ready') is not True:raise RuntimeError('Runtime not ready; no execution sent')
  bundle_path=private_dir/'career-agent-private.enc';original=bundle_path.read_bytes()
- with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate=select_candidate(private_dir,original,key)
+ with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):candidate,stats=select_candidate(private_dir,original,key)
+ print('OFFICIAL_ROLE_FILTER_COUNTS',json.dumps(stats,sort_keys=True))
  if not candidate:
   print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET');return 2
  print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
