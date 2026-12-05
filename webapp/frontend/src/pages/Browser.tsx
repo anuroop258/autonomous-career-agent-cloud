@@ -13,6 +13,25 @@ export default function Browser() {
   const [launching, setLaunching] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [cloudPortal,setCloudPortal]=useState("blank");
+  const [cloudOpening,setCloudOpening]=useState(false);
+  const openCloud=async()=>{
+    const password=window.prompt("Enter your automation password to open your private remote Chrome.");
+    if(!password)return;
+    const tab=window.open("about:blank","_blank");
+    if(!tab){setError("Allow popups for CareerAgent and try again.");return;}
+    tab.opener=null;
+    setCloudOpening(true);setError(null);
+    try{
+      const r=await fetch("/api/owner/browser-workspace",{method:"POST",headers:{"Content-Type":"application/json","X-Automation-Password":password},body:JSON.stringify({portal:cloudPortal}),cache:"no-store",redirect:"error"});
+      const d=await r.json();
+      if(!r.ok)throw Error(d.detail||"Private browser unavailable");
+      const u=new URL(d.url);
+      if(u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/")throw Error("Invalid browser destination");
+      tab.location.replace(u.href);
+    }catch(e){tab.close();setError(e instanceof Error?e.message:"Private browser launch failed");}
+    finally{setCloudOpening(false);}
+  };
 
   const runTest = async (portal: string) => {
     setTesting(portal); setError(null); setMessage(null);
@@ -36,6 +55,7 @@ export default function Browser() {
       <button className="my-btn" onClick={()=>refresh()}><RefreshCw size={15}/> Refresh</button>
     </div>
     {error && <ErrorBanner message={error}/>} {cdpError && <ErrorBanner message={cdpError}/>} {message && <div className="reference-panel" style={{marginBottom:14, color:"#0b7d51"}}>{message}</div>}
+    <div className="reference-panel" style={{marginBottom:16}}><h2 style={{marginTop:0}}>Private cloud Chrome</h2><p>Open a real interactive remote Chrome window. Mouse and keyboard work directly in the new tab; no PowerShell or local CDP required.</p><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><select value={cloudPortal} onChange={e=>setCloudPortal(e.target.value)} aria-label="Choose portal"><option value="blank">Blank Chrome</option>{PORTALS.map(p=><option key={p} value={p}>{p}</option>)}</select><button className="my-btn dark" disabled={cloudOpening} onClick={()=>void openCloud()}>{cloudOpening?"Opening…":"Open private Chrome"}</button></div><p style={{fontSize:12}}>Manual-only preview, maximum five minutes. Automation cannot run on this Railway lane while it is open. Closing the session deletes its temporary profile. Existing automated tabs and session restoration are not connected yet. Do not use this to resubmit a previous uncertain vacancy.</p></div>
     <div className="reference-panel" style={{marginBottom:16}}>
       <div className="my-label">Connection status</div>
       <div style={{display:"flex",alignItems:"center",gap:12,marginTop:8}}>
