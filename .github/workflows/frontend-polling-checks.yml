@@ -1,0 +1,28 @@
+name: Frontend polling checks
+on:
+  pull_request:
+    paths:
+      - 'webapp/frontend/**'
+      - '.github/workflows/frontend-polling-checks.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'webapp/frontend/**'
+      - '.github/workflows/frontend-polling-checks.yml'
+permissions:
+  contents: read
+jobs:
+  polling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: webapp/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/pollingCoordinator.test.mjs
+      - run: npm ci
+      - run: npm run build
