@@ -1,31 +1,53 @@
-name: Verify private interactive browser workspace
+name: Visible browser production read-only smoke
 on:
   push:
     branches: [verify/railway-diagnostic-20261205]
-    paths: ['.github/workflows/railway-diagnostic-once.yml','tools/railway_diagnostic_once.py']
+    paths: ['.github/workflows/railway-diagnostic-once.yml']
 permissions:
   contents: read
 jobs:
-  diagnose:
+  smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: anuroop258/autonomous-career-agent-private-data
-          ref: 526cd2eea571b15ec717ad7acaf30d4370ba8e7c
-          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
-          path: private-data
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python -m pip install cryptography PyMuPDF fastapi uvicorn psutil httpx2 playwright websockets
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth x11vnc novnc websockify
-      - run: python -m playwright install --with-deps chromium
-      - run: cd private-data && python -m unittest test_cloud_preflight test_runtime test_human_intervention test_durable_snapshot test_interactive_workspace test_portal_sessions test_visible_execution
-      - name: Real private desktop fixture, no employer requests
-        run: python tools/railway_diagnostic_once.py
+      - name: Verify deployed routes and read-only queue without opening browser or dispatching
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,urllib.request,urllib.error,json,time
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          site='https://autonomous-career-agent-cloud.pages.dev'
+          runner='https://autonomous-career-agent-private-data-production.up.railway.app'
+          def request(url,body=None,headers=None):
+              req=urllib.request.Request(url,headers={'User-Agent':'CareerAgent-production-smoke',**(headers or {}),'Content-Type':'application/json'},data=None if body is None else json.dumps(body).encode())
+              try:
+                  with opener.open(req,timeout=45) as r:return r.status,r.read(500000)
+              except urllib.error.HTTPError as e:return e.code,e.read(2000)
+          for attempt in range(6):
+              checks={}
+              for name,url,body in [
+                  ('owner_launch_denied',site+'/api/owner/browser-workspace',{'portal':'blank'}),
+                  ('dispatch_denied',site+'/api/owner/visible-fill-dispatch',{'workspace_id':'0'*32}),
+                  ('state_store_denied',site+'/api/owner/browser-session-store',{'portal':'naukri','action':'load'}),
+                  ('worker_availability_denied',runner+'/workspace/available',{'workspace_id':'0'*32}),
+                  ('worker_state_denied',runner+'/workspace/state',None),
+                  ('worker_ticket_denied',runner+'/workspace/ticket',{'portal':'blank'})]:
+                  code,_=request(url,body);checks[name]=code
+              if all(v==401 for v in checks.values()):break
+              time.sleep(6)
+          print('PRODUCTION_AUTH_CHECKS',json.dumps(checks))
+          assert all(v==401 for v in checks.values())
+          code,raw=request(runner+'/health')
+          assert code==200 and json.loads(raw).get('engine_present') is True
+          code,raw=request(site+'/api/worker/event-runtime?audit=1',headers={'X-API-Key':os.environ['CONTROL_KEY']})
+          assert code==200
+          d=json.loads(raw)
+          assert d['mode']=='read_only_reconciliation' and d['applications_enabled'] is False
+          print('PRODUCTION_LEDGER',json.dumps({'counts':d['counts'],'applications_enabled':False,'mode':d['mode'],'apify_configured':d.get('apify_build_configured'),'actual_browser_launched':False,'application_dispatched':False}))
+          code,raw=request(runner+'/workspace/')
+          assert code==200 and b'Fill next eligible vacancy' in raw and b'Save login' in raw
+          print('PRODUCTION_WORKSPACE_UI',json.dumps({'fill_button_present':True,'save_login_present':True,'interactive_session_not_opened':True}))
+          PY
