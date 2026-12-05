@@ -1,0 +1,79 @@
+name: Bounded D1 migration 021
+on:
+  pull_request:
+    paths:
+      - 'functions/api/worker/migration-021.js'
+      - 'tests/migration-021.test.mjs'
+      - 'migrations/021_continuous_dispatch.sql'
+      - '.github/workflows/d1-migration-021.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'functions/api/worker/migration-021.js'
+      - '.github/workflows/d1-migration-021.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-d1-migration-021
+  cancel-in-progress: false
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-default-type=module --test tests/migration-021.test.mjs
+  production:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Apply only fixed additive migration after production route and backup checks
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request, urllib.error, hashlib
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          key=os.environ.get('CONTROL_KEY','')
+          if len(key)<32: raise SystemExit('Missing existing control credential')
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/migration-021'
+          def call(body=None):
+              req=urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={'X-API-Key':key,'Content-Type':'application/json','User-Agent':'CareerAgent-Bounded-Migration/1.0'})
+              try:
+                  with opener.open(req, timeout=12) as r: return r.status,json.loads(r.read(8192))
+              except urllib.error.HTTPError as e:
+                  try: return e.code,json.loads(e.read(8192))
+                  except Exception: return e.code,{}
+              except Exception: return 0,{}
+          for attempt in range(12):
+              code,state=call()
+              if code==200 and state.get('migration')=='021': break
+              if code in (401,403): raise SystemExit(f'Production authorization denied: HTTP {code}')
+              print(f'Production route not ready: HTTP {code}',flush=True)
+              time.sleep(8)
+          else: raise SystemExit('Production route unavailable; no writes attempted')
+          if state.get('wake_enabled') is not False: raise SystemExit('Continuous wake is not disabled')
+          if state.get('verified') is True:
+              print('D1 migration 021 already verified; no writes')
+              raise SystemExit(0)
+          if state.get('present')!=0: raise SystemExit('Unexpected existing schema; no writes')
+          code,result=call({'migration':'021','confirm':'ADD_ONLY'})
+          if code!=200 or result.get('verified') is not True:
+              print('Migration request not verified: HTTP',code,'reason',result.get('detail','review required'))
+              raise SystemExit('Do not repeat an ambiguous write')
+          if result.get('already_applied') is not True:
+              bookmark=result.get('bookmark')
+              if not isinstance(bookmark,str) or not result.get('unchanged'): raise SystemExit('Recovery evidence unavailable')
+              print(json.dumps({'migration':'021','backup_utc':result.get('backup_utc'),'bookmark_sha256':hashlib.sha256(bookmark.encode()).hexdigest(),'before':result.get('before'),'after':result.get('after'),'unchanged':True}))
+          code,verify=call()
+          if code!=200 or verify.get('verified') is not True or verify.get('wake_enabled') is not False: raise SystemExit('Final production verification failed')
+          print('D1 migration 021 verified; continuous wake remains disabled; no applications executed')
+          PY
