@@ -30,7 +30,7 @@ jobs:
                   match=any('4eccaf98-ba19-42ea-b040-e0976d4dadfe' in str(x.get('job_url','')) or '4eccaf98-ba19-42ea-b040-e0976d4dadfe' in str(x.get('target_url','')) for x in rows or [])
                   print('DEPLOYED_SELECTION_READINESS',json.dumps({'status':status,'ready':d.get('ready'),'selection_history_supported':isinstance(rows,list),'selection_count':len(rows) if isinstance(rows,list) else None,'previous_hevo_task':match,'queued_tasks':d.get('queued_tasks'),'claimed_tasks':d.get('claimed_tasks')}))
               else:
-                  print('MIGRATION_READINESS',json.dumps({'http_status':status,'response_keys':sorted(d.keys())}))
+                  print('MIGRATION_READINESS',json.dumps({'http_status':status,'verified':d.get('verified'),'present':d.get('present'),'wake_enabled':d.get('wake_enabled')}))
           PY
 
       - name: Inspect actual Cloudflare GitHub checks and existing deployment API authorization
