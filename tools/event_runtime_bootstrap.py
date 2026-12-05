@@ -11,6 +11,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*a,**k): return None
 opener=urllib.request.build_opener(NoRedirect())
 
+def posting_identity(url,identity):
+ # The pinned V7 parser predates Ashby's documented applyUrl suffix. Normalize
+ # only this hosted alias, then keep using its strict provider/board/job parser.
+ from urllib.parse import urlsplit,urlunsplit
+ if not isinstance(url,str) or len(url)>2048:return None
+ try:
+  u=urlsplit(url)
+  if u.scheme!='https' or u.username or u.password or u.port or u.query or u.fragment:return None
+  path=u.path.rstrip('/')
+  if u.hostname=='jobs.ashbyhq.com' and path.endswith('/application'):
+   url=urlunsplit((u.scheme,u.netloc,path[:-len('/application')],'',''))
+  return identity(url)
+ except (ValueError,TypeError):return None
+
 def api(url,method='GET',data=None,token=None,control=False):
  headers={'User-Agent':'CareerAgent-bounded-fill','Accept':'application/json'}
  if token:headers['X-API-Key' if control else 'Authorization']=token if control else 'Bearer '+token
@@ -38,7 +52,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
   from tools.official_job_discovery import endpoint,fetch_json,parse
   from tools.application_history_guard import prior_application
   from tools.discovery_inputs import identity
-  wanted=identity(job_url) if job_url else None
+  wanted=posting_identity(job_url,identity) if job_url else None
   if job_url and wanted is None:raise ValueError('Unsupported exact job identity')
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   matcher=JDMatcher(root)
@@ -50,7 +64,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
-    if wanted and (identity(row['job_url'])!=wanted or identity(row['target_url'])!=wanted):continue
+    if wanted and (posting_identity(row['job_url'],identity)!=wanted or posting_identity(row['target_url'],identity)!=wanted):continue
     if visible and any(i in str(row.get('target_url','')).lower() for i in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2','41af4efa-a550-484e-afde-a9f5f3807eca')):continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue

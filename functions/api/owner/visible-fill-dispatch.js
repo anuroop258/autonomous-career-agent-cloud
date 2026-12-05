@@ -1,4 +1,4 @@
-import {manualJobIdentity,targetSchema} from '../../_lib/manual_job_identity.js';
+import {normalizeManualTarget,matchesQuarantinedPosting,targetSchema} from '../../_lib/manual_job_identity.js';
 // Authenticated private Railway workspace -> existing GitHub Actions execution.
 // A workspace may request at most one workflow; never repeat ambiguous dispatch.
 const reply=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private'}});
@@ -16,11 +16,17 @@ export async function onRequestPost({request,env}){
  if(!Object.values(configuration(env)).every(Boolean))return reply({detail:'Visible execution not configured',stage:'configuration',checks:configuration(env)},503);
  let b;try{b=await request.json()}catch{return reply({detail:'Invalid request'},400)}
  if(!b||Object.keys(b).some(k=>!['workspace_id','job_url'].includes(k))||!valid(b.workspace_id))return reply({detail:'Invalid workspace'},400);
- if(b.job_url!==undefined&&!manualJobIdentity(b.job_url))return reply({detail:'Invalid request'},400);
+ if(b.job_url!==undefined){const normalized=normalizeManualTarget(b.job_url);if(!normalized)return reply({detail:'Unsupported job URL'},400);b.job_url=normalized;}
  let stage='ledger';
  try{
   const [control,legacy,event]=await Promise.all([env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first(),env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')").first()]);
   if(!control||!legacy||!event||control.enabled||legacy.n||event.n)return reply({detail:'Another execution is active or requires reconciliation'},409);
+  if(b.job_url){
+   stage='vacancy_history';
+   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
+   if(!history.success||!Array.isArray(history.results))return reply({detail:'Vacancy history unavailable',stage},503);
+   for(const previous of history.results){if(matchesQuarantinedPosting(b.job_url,JSON.parse(previous.payload)))return reply({detail:'Vacancy quarantined: previous submission outcome uncertain. Reconcile before retrying.',stage,code:'SUBMISSION_UNCERTAIN'},409);}
+  }
   stage='workspace_availability';
   const available=await fetch(runner+'/workspace/available',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({workspace_id:b.workspace_id})});
   if(!available.ok||!(await available.json()).available)return reply({detail:'Workspace unavailable',stage,upstream_status:available.status},409);
