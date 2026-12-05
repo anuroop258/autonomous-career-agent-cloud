@@ -11,6 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f5b6d323b46ab1fabb7550f455650772eff313c7
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run provider safety regressions on the deployed source
+        run: node --test tests/provider-validation.test.mjs
       - name: Verify protected Cloudflare route and invoke only Railway synthetic validation
         env:
           CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
