@@ -109,7 +109,7 @@ export async function onRequestPost({request,env}){
  const text=await request.text();if(text.length>8500000)return reply({detail:'State limit'},413);
  let body;try{body=JSON.parse(text);}catch{return reply({detail:'Invalid JSON'},400);}
  if(!body||Object.keys(body).some(k=>!['operation','confirm_fill_only','private_bundle','bundle_key','candidate','provider','workspace_id','dispatch_id','workflow_run_id'].includes(k))||body.operation!=='fill_only'||body.confirm_fill_only!==true||typeof body.private_bundle!=='string'||body.private_bundle.length>8000000||typeof body.bundle_key!=='string'||!/^[-_a-zA-Z0-9]{43}=$/.test(body.bundle_key))return reply({detail:'Bounded fill-only packet required'},400);
- const provider=body.provider||'railway';if(body.workspace_id!==undefined&&(provider!=='railway'||typeof body.workspace_id!=='string'||! /^[a-f0-9]{32}$/.test(body.workspace_id)||env.APIFY_VALIDATION_TOKEN))return reply({detail:'Invalid visible workspace'},400);
+ const provider=body.provider||'railway';if(body.workspace_id!==undefined&&(provider!=='railway'||typeof body.workspace_id!=='string'||! /^[a-f0-9]{32}$/.test(body.workspace_id)))return reply({detail:'Invalid visible workspace'},400);
  if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
  const scoped=body.dispatch_id!==undefined||body.workflow_run_id!==undefined;
  if(scoped&&(env.EVENT_CONTINUOUS_WAKE_ENABLED!=='1'||provider!=='railway'||body.workspace_id||body.candidate||typeof body.dispatch_id!=='string'||!/^[a-f0-9-]{36}$/.test(body.dispatch_id)||typeof body.workflow_run_id!=='string'||!/^[0-9]{1,24}$/.test(body.workflow_run_id)))return reply({detail:'Invalid continuous dispatch scope'},400);
