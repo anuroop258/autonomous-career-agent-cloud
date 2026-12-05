@@ -9,7 +9,7 @@ sys.path.insert(0,str(private/'runner'))
 import interactive_workspace as iw
 with tempfile.TemporaryDirectory() as temp:
  root=Path(temp)
- with zipfile.ZipFile(private/'runner'/'engine-source.zip') as z:z.extract('tools/intervention_relay.py',root)
+ with zipfile.ZipFile(private/'runner'/'engine-source.zip') as z:z.extract('tools/intervention_relay.py',root);z.extract('tools/event_preview_worker.py',root)
  sys.path.insert(0,str(root))
  os.environ['RUNNER_API_KEY']='fixture-'+('a'*32)
  with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
@@ -43,6 +43,19 @@ with tempfile.TemporaryDirectory() as temp:
    await page.locator('#screen canvas').wait_for()
    assert await page.locator('#screen canvas').count()==1
    assert lane.locked()
+   # Attach to the EXACT visible browser, not a second Chromium.
+   remote=await p.chromium.connect_over_cdp('http://127.0.0.1:9222')
+   ctx=remote.contexts[0];target=ctx.pages[0]
+   await target.goto('data:text/html,<input id=answer>')
+   await target.locator('#answer').fill('same-browser-fixture')
+   assert await target.locator('#answer').input_value()=='same-browser-fixture'
+   from portal_sessions import seal,unseal
+   synthetic={'cookies':[{'name':'fixture','value':'test','domain':'.naukri.com','path':'/','expires':-1,'httpOnly':True,'secure':True,'sameSite':'Lax'}],'origins':[]}
+   token=seal('naukri',synthetic,os.environ['RUNNER_API_KEY'])
+   restored=unseal('naukri',token,os.environ['RUNNER_API_KEY'])
+   await ctx.add_cookies(restored['cookies'])
+   assert any(c['name']=='fixture' for c in await ctx.cookies('https://www.naukri.com'))
+   print('VISIBLE_CDP_SESSION_FIXTURE',json.dumps({'same_visible_browser':True,'fill_verified':True,'synthetic_encrypted_cookie_restored':True,'employer_network_used':False}))
    # Real noVNC keyboard/mouse input to headed Chromium; no employer website involved.
    canvas=page.locator('#screen canvas');await canvas.click(position={'x':250,'y':150})
    await page.keyboard.press('Control+l')
