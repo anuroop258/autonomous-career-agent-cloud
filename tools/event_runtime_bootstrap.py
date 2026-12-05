@@ -125,6 +125,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None):
  if dispatch_id:
   if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
   # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
+  if result.get('outcome')=='SOURCE_UNAVAILABLE' and result.get('status') in ('QUEUED','BLOCKED') and not updated:return 0
   if result.get('outcome') in ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION') or result.get('status')=='IDLE':return 0
   if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated:return 0
   raise RuntimeError('Continuous execution requires review or persistence reconciliation')
