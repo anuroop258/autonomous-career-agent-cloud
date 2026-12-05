@@ -44,6 +44,17 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
    if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
   }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
  }
+ async function watchBrowser(){
+  setBusy(true);setErr("");
+  const tab=window.open("about:blank","_blank");
+  if(tab)tab.opener=null;
+  try{
+   const result=await jsonReq<{url:string;mode:string;expires_in:number}>("/api/owner/observe",headers,{});
+   const u=new URL(result.url);
+   if(result.mode!=="live_observer"||u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.search||u.username||u.password||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash))throw Error("Invalid observer link");
+   if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
+  }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+ }
  const c=event?.continuous;
  async function launchExactUrl(){
   if(opening.current||busy||!url.trim())return;
@@ -72,6 +83,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  <button className="my-btn dark" disabled={busy||!event?.available||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous fill-only discovery? Final submission remains disabled."))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
  <button className="my-btn" disabled={busy||!event?.available||!c?.enabled} onClick={()=>void act("/api/owner/event",{action:"set_continuous",enabled:false})}>Stop cloud automation</button>
  </div>
+ <p><button className="my-btn" type="button" disabled={busy} onClick={()=>void watchBrowser()}>Watch running browser</button> <span>Optional live view. Closing the viewer does not stop an autonomous task.</span></p>
  <p>{event?.reason||"Stop pauses continuous work only; manual portal tasks remain separate."}</p>
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
