@@ -26,15 +26,20 @@ jobs:
           python-version: '3.11'
       - run: pip install cryptography PyMuPDF python-dotenv requests google-genai
       - name: Inspect exact official posting and actual matcher without queue or browser mutation
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
         run: |
           python - <<'PY'
-          import json,sys,zipfile,tempfile,shutil,re,hashlib
+          import json,sys,zipfile,tempfile,shutil,re,hashlib,os,contextlib,io
           from pathlib import Path
           archive=Path('private-data/runner/engine-source.zip')
           assert hashlib.sha256(archive.read_bytes()).hexdigest()=='8eeafe605e8ed0698dd3a0cc2f68b3f653e896ac24509490410391343516034b'
           with tempfile.TemporaryDirectory() as tmp:
               root=Path(tmp)
               zipfile.ZipFile(archive).extractall(root)
+              sys.path.insert(0,str(Path('tools').resolve()))
+              import private_bundle
+              with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):private_bundle.decrypt(Path('private-data/career-agent-private.enc'),root,os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
               shutil.copyfile('private-data/runner/role_config.json',root/'role_config.json')
               sys.path.insert(0,str(root))
               from tools.official_job_discovery import endpoint,fetch_json,parse
@@ -47,7 +52,7 @@ jobs:
                       row=next((x for x in rows if x['job_key']==provider+':'+board+':'+ident),None)
                       if row is None:
                           print('EXACT_URL_PREFLIGHT',json.dumps({'company':company,'listed':False}));continue
-                      verdict=JDMatcher(root).match(row['title'],row['description'])
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):verdict=JDMatcher(root).match(row['title'],row['description'])
                       print('EXACT_URL_PREFLIGHT',json.dumps({'company':company,'listed':True,'title':row['title'],'location':row['location'],'job_url':row['job_url'],'target_url':row['target_url'],'employment_type':row.get('employment_type'),'published_at':row.get('published_at'),'registered':any(b['provider']==provider and b['board']==board for b in cfg['boards']),'score':verdict.get('score'),'eligible':verdict.get('eligible'),'experience_ok':verdict.get('experience_ok'),'unpaid':bool(re.search(r'\\b(?:unpaid|no stipend|unremunerated)\\b',row['description'],re.I))},default=str))
                   except Exception as e:
                       print('EXACT_URL_PREFLIGHT',json.dumps({'company':company,'error':type(e).__name__}))
