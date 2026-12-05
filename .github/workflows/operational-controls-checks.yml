@@ -19,8 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Exact original gateway integrity
-        run: echo 'f12b6f3887e071c695d10b858d5a35ee71b629dd026da155aa991ffcff1ea5a7  functions/_lib/event_delivery_preview.js' | sha256sum -c -
+      - name: Reviewed V7 gateway integrity including uncertainty fence
+        run: test "$(git hash-object functions/_lib/event_delivery_preview.js)" = 'f0802d564131c5152b91a834557030f287ab2ec4'
       - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/owner-portal.test.mjs tests/owner-event.test.mjs tests/native-dispatch-fence.test.mjs tests/provider-validation.test.mjs
       - run: npm ci && npm run build && npm run test:resume-match && npm run test:resume-review
         working-directory: webapp/frontend

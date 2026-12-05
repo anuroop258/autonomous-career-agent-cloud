@@ -12,25 +12,74 @@ function apifyConfig(env){
  if(actor!=='uFv1CFicBraDkLqIs'||!env.APIFY_VALIDATION_TOKEN||env.APIFY_RUNNER_BUILD!=='0.0.3')throw Error('Private Actor credentials or pinned build not ready');
  return {actor,key:env.APIFY_VALIDATION_TOKEN,build:env.APIFY_RUNNER_BUILD};
 }
-async function runApify(env,packet){
- const c=apifyConfig(env),headers={Authorization:'Bearer '+c.key,'Content-Type':'application/json','User-Agent':'CareerAgent-Bounded-Control/1.0'};
- const q=new URLSearchParams({build:c.build,timeout:'180',memory:'1024',maxTotalChargeUsd:'0.10',restartOnError:'false',forcePermissionLevel:'LIMITED_PERMISSIONS',waitForFinish:'180'});
- const response=await fetch('https://api.apify.com/v2/actors/'+c.actor+'/runs?'+q,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(195000),headers,body:JSON.stringify({packet})});
+const runIdValid=id=>typeof id==='string'&&/^[A-Za-z0-9]{17}$/.test(id);
+const money=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
+const apifyHeaders=key=>({Authorization:'Bearer '+key,'Content-Type':'application/json','User-Agent':'CareerAgent-Bounded-Control/1.0'});
+async function apifyBudget(key){
+ if(!key)return {available:false,reason:'token_missing'};
+ try{
+  const r=await fetch('https://api.apify.com/v2/users/me/limits',{headers:apifyHeaders(key),redirect:'manual',signal:AbortSignal.timeout(15000)});
+  if(!r.ok)return {available:false,http_status:r.status};
+  const d=(await r.json()).data;
+  const used=money(d?.current?.monthlyUsageUsd),limit=money(d?.limits?.maxMonthlyUsageUsd);
+  const active=d?.current?.activeActorJobCount;
+  if(used===null||limit===null||!Number.isInteger(active)||active<0)return {available:false,reason:'usage_not_verified'};
+  const ceiling=Math.min(5,limit);
+  return {available:true,used_usd:used,account_limit_usd:limit,free_budget_ceiling_usd:ceiling,remaining_usd:Math.max(0,ceiling-used),active_jobs:active,can_reserve_one_run:used+0.10<=ceiling&&active===0};
+ }catch{return {available:false,reason:'usage_unavailable'};}
+}
+async function auditRuntime(env){
+ const rows=await env.DB.prepare("SELECT task_id,state,outcome,attempt,launch_started,lease_until,updated_at FROM event_application_tasks ORDER BY updated_at DESC LIMIT 30").all();
+ const grouped=await env.DB.prepare("SELECT state,COUNT(*) AS n FROM event_application_tasks GROUP BY state").all();
+ const history=await env.DB.prepare("SELECT task_id,attempt,state,outcome,recorded_at FROM event_attempt_history ORDER BY id DESC LIMIT 50").all();
+ if(!rows.success||!grouped.success||!history.success)return reply({detail:'Event ledger unavailable'},503);
+ const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
+ const token=env.APIFY_VALIDATION_TOKEN;
+ let latest=null;
+ if(token&&env.APIFY_VALIDATION_ACTOR_ID==='uFv1CFicBraDkLqIs'){
+  try{
+   const r=await fetch('https://api.apify.com/v2/actors/uFv1CFicBraDkLqIs/runs/last',{headers:apifyHeaders(token),redirect:'manual',signal:AbortSignal.timeout(15000)});
+   if(r.ok){
+    const d=(await r.json()).data;
+    latest={id:runIdValid(d?.id)?d.id:null,status:d?.status,build:d?.buildNumber,started_at:d?.startedAt,finished_at:d?.finishedAt,usage_total_usd:money(d?.usageTotalUsd)};
+   }else latest={http_status:r.status};
+  }catch{latest={reason:'read_unavailable'};}
+ }
+ return reply({mode:'read_only_reconciliation',applications_enabled:false,counts:grouped.results,tasks:rows.results,attempt_history:history.results,apify_budget:budget,apify_latest_run:latest,apify_build_configured:env.APIFY_RUNNER_BUILD==='0.0.3'});
+}
+export async function runApify(env,packet){
+ const c=apifyConfig(env),headers=apifyHeaders(c.key);
+ const q=new URLSearchParams({build:c.build,timeout:'180',memory:'1024',maxTotalChargeUsd:'0.10',restartOnError:'false',forcePermissionLevel:'LIMITED_PERMISSIONS',waitForFinish:'60'});
+ const response=await fetch('https://api.apify.com/v2/actors/'+c.actor+'/runs?'+q,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(75000),headers,body:JSON.stringify({packet})});
  if(!response.ok)return response;
- const run=(await response.json()).data;
- if(!run||run.status!=='SUCCEEDED'||!(/^[A-Za-z0-9]{17}$/).test(run.defaultDatasetId||'')||!(/^[A-Za-z0-9]{17}$/).test(run.defaultKeyValueStoreId||''))return reply({status:'UNKNOWN_OUTCOME'},502);
+ let run=(await response.json()).data;
+ if(!runIdValid(run?.id))return reply({status:'UNKNOWN_OUTCOME'},502);
+ const id=run.id, terminal=new Set(['SUCCEEDED','FAILED','ABORTED','TIMED-OUT']);
+ const evidence=()=>({provider_run_id:id,provider_run_status:run.status,provider_usage_total_usd:money(run.usageTotalUsd)});
+ // Never repeat the POST. Poll only the original run, in documented <=60s windows.
+ for(let n=0;n<3&&!terminal.has(run.status);n++){
+  try{
+   const poll=await fetch('https://api.apify.com/v2/actor-runs/'+id+'?waitForFinish=40',{headers,redirect:'manual',signal:AbortSignal.timeout(50000)});
+   if(!poll.ok)return reply({status:'UNKNOWN_OUTCOME',...evidence()},502);
+   const next=(await poll.json()).data;
+   if(next?.id!==id)return reply({status:'UNKNOWN_OUTCOME',...evidence()},502);
+   run=next;
+  }catch{return reply({status:'UNKNOWN_OUTCOME',...evidence()},502);}
+ }
+ if(run.status!=='SUCCEEDED'||!runIdValid(run.defaultDatasetId)||!runIdValid(run.defaultKeyValueStoreId))return reply({status:'UNKNOWN_OUTCOME',...evidence()},502);
  const summary=await fetch('https://api.apify.com/v2/datasets/'+run.defaultDatasetId+'/items?format=json&clean=true&limit=2',{headers,redirect:'manual',signal:AbortSignal.timeout(15000)});
  if(!summary.ok)return reply({status:'UNKNOWN_OUTCOME'},502);
  const rows=await summary.json();if(!Array.isArray(rows)||rows.length!==1)return reply({status:'UNKNOWN_OUTCOME'},502);
  const state=await fetch('https://api.apify.com/v2/key-value-stores/'+run.defaultKeyValueStoreId+'/records/ENCRYPTED_PRIVATE_STATE',{headers,redirect:'manual',signal:AbortSignal.timeout(15000)});
  let ciphertext=null;if(state.ok){ciphertext=await state.text();if(ciphertext.length>8000000)throw Error('state limit');}else if(state.status!==404)throw Error('private state unavailable');
- return reply({...rows[0],private_bundle:ciphertext});
+ return reply({...rows[0],...evidence(),private_bundle:ciphertext});
 }
 export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
-  const origin=runtime(env);
   const query=new URL(request?.url||'https://autonomous-career-agent-cloud.pages.dev');
+  if(query.searchParams.get('audit')==='1')return await auditRuntime(env);
+  const origin=runtime(env);
   if(query.searchParams.get('provider')==='apify'){
    const c=apifyConfig(env);
    const info=await fetch('https://api.apify.com/v2/actors/'+c.actor,{headers:{Authorization:'Bearer '+c.key,'User-Agent':'CareerAgent-Bounded-Control/1.0'},redirect:'manual',signal:AbortSignal.timeout(15000)});
@@ -65,6 +114,10 @@ export async function onRequestPost({request,env}){
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
  if(unsafe.n)return reply({detail:'Uncertain execution requires reconciliation; no provider invoked'},409);
+ if(provider==='apify'){
+  const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
+  if(!budget.can_reserve_one_run)return reply({detail:'Apify free-credit balance or idle capacity not verified; no execution sent',budget},409);
+ }
  if(body.candidate){
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
   if(outstanding.n)return reply({detail:'Drain existing event work before a one-off candidate'},409);
@@ -88,11 +141,11 @@ export async function onRequestPost({request,env}){
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}
    const safe=v=>typeof v==='string'&&/^[A-Za-z_]{1,80}$/.test(v)?v:null;
-   return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status,upstream_edge_fallback:response.headers.get('x-railway-fallback')==='true',upstream_failure_class:diagnostic.message==='Application failed to respond'?'railway_edge_unreachable':null,worker_error_type:safe(diagnostic.error_type),worker_stage:safe(diagnostic.worker_stage),worker_http_status:Number.isInteger(diagnostic.worker_http_status)?diagnostic.worker_http_status:null},502);
+   return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status,provider_run_id:runIdValid(diagnostic.provider_run_id)?diagnostic.provider_run_id:null,provider_run_status:safe(diagnostic.provider_run_status),provider_usage_total_usd:money(diagnostic.provider_usage_total_usd),upstream_edge_fallback:response.headers.get('x-railway-fallback')==='true',upstream_failure_class:diagnostic.message==='Application failed to respond'?'railway_edge_unreachable':null,worker_error_type:safe(diagnostic.error_type),worker_stage:safe(diagnostic.worker_stage),worker_http_status:Number.isInteger(diagnostic.worker_http_status)?diagnostic.worker_http_status:null},502);
   }
   const result=await response.json();
   // Preserve encrypted evidence even for an uncertain engine result; never auto-retry it.
   const uncertain=result.applications_submitted!==0;
-  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
  }catch{return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);}
 }
