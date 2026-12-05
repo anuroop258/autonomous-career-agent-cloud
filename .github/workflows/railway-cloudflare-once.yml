@@ -1,0 +1,52 @@
+name: Railway Cloudflare one-time validation
+on:
+  push:
+    branches: [verify/railway-cloudflare-20261205]
+    paths: ['.github/workflows/railway-cloudflare-once.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'anuroop258/autonomous-career-agent-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify protected Cloudflare route and invoke only Railway synthetic validation
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error,sys
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          url="https://autonomous-career-agent-cloud.pages.dev/api/worker/provider-validation"
+          key=os.environ.get("CONTROL_KEY","")
+          if not key: sys.exit("Missing control key")
+          def call(method,body=None):
+              req=urllib.request.Request(url,method=method,data=None if body is None else json.dumps(body).encode(),headers={"X-API-Key":key,"Content-Type":"application/json","User-Agent":"careeragent-verification"})
+              try:
+                  with opener.open(req,timeout=110) as res:
+                      return res.status,json.loads(res.read(16384))
+              except urllib.error.HTTPError as e:
+                  try: return e.code,json.loads(e.read(16384))
+                  except Exception: return e.code,{}
+          try:
+              code,ledger=call("GET")
+              print("Ledger preflight HTTP",code)
+              if code!=200 or ledger.get("mode")!="synthetic_validation_only": sys.exit("Ledger unavailable; nothing invoked")
+              code,out=call("POST",{"provider":"railway","confirm_validation":True})
+              print("Cloudflare response HTTP",code)
+              print("Validation result:",json.dumps({k:out.get(k) for k in ("provider","request_id","status","http_status","applications_enabled")}))
+              if code!=200 or out.get("status")!="passed" or out.get("applications_enabled") is not False:
+                  known={"Provider validation is disabled","Railway validation URL missing","Railway HTTPS origin or private key invalid","Daily validation slot already used; inspect the ledger before another attempt","Validation ledger unavailable; no provider invoked"}
+                  if out.get("detail") in known: print("Reason:",out["detail"])
+                  sys.exit("Validation did not pass; no retries")
+              code,ledger=call("GET")
+              matches=[r for r in ledger.get("runs",[]) if r.get("request_id")==out.get("request_id")]
+              if code!=200 or len(matches)!=1 or matches[0].get("status")!="passed": sys.exit("Ledger confirmation failed")
+              print("PASS: Cloudflare to Railway authenticated synthetic validation; D1 result persisted; applications disabled.")
+          except Exception as exc:
+              sys.exit("Validation stopped: "+type(exc).__name__)
+          PY
