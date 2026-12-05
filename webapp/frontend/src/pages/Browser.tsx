@@ -1,4 +1,5 @@
 import { useState } from "react";
+import BrowserObservation from "../components/BrowserObservation";
 import { CheckCircle2, Circle, ExternalLink, Link2, Play, RefreshCw } from "lucide-react";
 import { usePolling } from "../hooks/usePolling";
 import { api, ApiError } from "../api/client";
@@ -35,6 +36,7 @@ export default function Browser() {
       <div><h2>Integrations</h2><div style={{color:"#817b71",marginTop:4}}>Your V44 agent connects to the same logged-in browser sessions you already use.</div></div>
       <button className="my-btn" onClick={()=>refresh()}><RefreshCw size={15}/> Refresh</button>
     </div>
+    <BrowserObservation/>
     {error && <ErrorBanner message={error}/>} {cdpError && <ErrorBanner message={cdpError}/>} {message && <div className="reference-panel" style={{marginBottom:14, color:"#0b7d51"}}>{message}</div>}
     <div className="reference-panel" style={{marginBottom:16}}>
       <div className="my-label">Connection status</div>
