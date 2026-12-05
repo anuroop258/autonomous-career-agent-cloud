@@ -21,7 +21,7 @@ export async function onRequestGet({request,env}){
   const data=await r.json();
   const tasks=(data.tasks||[]).map(t=>{
    const p=JSON.parse(t.payload);
-   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.state,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at};
+   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.state,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
   return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1"});
  }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
@@ -36,6 +36,7 @@ export async function onRequestPost({request,env}){
   return gateway(request,env,b);
  }
  if(b.action==="cancel"&&typeof b.task_id==="string"&&b.task_id.length<=100&&Object.keys(b).every(k=>["action","task_id"].includes(k)))return gateway(request,env,b);
+ if(b.action==="quarantine_uncertain"&&b.worker_terminated===true&&b.confirm_no_retry===true&&Object.keys(b).every(k=>["action","task_id","expected_updated_at","worker_terminated","confirm_no_retry"].includes(k)))return gateway(request,env,b);
  if(b.action==="enqueue_manual"){
   if(env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW!=="1")return reply({detail:"Manual exact-URL preview requires verified worker and shared history"},409);
   if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Native and event workers must not overlap"},409);
