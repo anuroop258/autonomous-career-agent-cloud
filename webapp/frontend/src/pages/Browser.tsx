@@ -18,18 +18,15 @@ export default function Browser() {
   const openCloud=async()=>{
     const password=window.prompt("Enter your automation password to open your private remote Chrome.");
     if(!password)return;
-    const tab=window.open("about:blank","_blank");
-    if(!tab){setError("Allow popups for CareerAgent and try again.");return;}
-    tab.opener=null;
     setCloudOpening(true);setError(null);
     try{
       const r=await fetch("/api/owner/browser-workspace",{method:"POST",headers:{"Content-Type":"application/json","X-Automation-Password":password},body:JSON.stringify({portal:cloudPortal}),cache:"no-store",redirect:"error"});
       const d=await r.json();
       if(!r.ok)throw Error(d.detail||"Private browser unavailable");
       const u=new URL(d.url);
-      if(u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/")throw Error("Invalid browser destination");
-      tab.location.replace(u.href);
-    }catch(e){tab.close();setError(e instanceof Error?e.message:"Private browser launch failed");}
+      if(u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.username||u.password||u.search||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||d.mode!=="manual_only")throw Error("Invalid browser destination");
+      window.location.assign(u.href);
+    }catch(e){setError(e instanceof Error?e.message:"Private browser launch failed");}
     finally{setCloudOpening(false);}
   };
 
@@ -55,7 +52,7 @@ export default function Browser() {
       <button className="my-btn" onClick={()=>refresh()}><RefreshCw size={15}/> Refresh</button>
     </div>
     {error && <ErrorBanner message={error}/>} {cdpError && <ErrorBanner message={cdpError}/>} {message && <div className="reference-panel" style={{marginBottom:14, color:"#0b7d51"}}>{message}</div>}
-    <div className="reference-panel" style={{marginBottom:16}}><h2 style={{marginTop:0}}>Private cloud Chrome</h2><p>Open a real interactive remote Chrome window. Mouse and keyboard work directly in the new tab; no PowerShell or local CDP required.</p><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><select value={cloudPortal} onChange={e=>setCloudPortal(e.target.value)} aria-label="Choose portal"><option value="blank">Blank Chrome</option>{PORTALS.map(p=><option key={p} value={p}>{p}</option>)}</select><button className="my-btn dark" disabled={cloudOpening} onClick={()=>void openCloud()}>{cloudOpening?"Opening…":"Open private Chrome"}</button></div><p style={{fontSize:12}}>Private browser, maximum 15 minutes. Choose a named portal to save its encrypted login state. For a new verified company-site vacancy, use Fill next eligible vacancy inside the remote window. Final submission is manual. Do not resubmit any prior uncertain vacancy.</p></div>
+    <div className="reference-panel" style={{marginBottom:16}}><h2 style={{marginTop:0}}>Private cloud Chrome</h2><p>Open a real interactive remote Chrome window. Mouse and keyboard work directly in this tab; use your browser Back button to return to CareerAgent. No popup permission, PowerShell or local CDP required.</p><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><select value={cloudPortal} onChange={e=>setCloudPortal(e.target.value)} aria-label="Choose portal"><option value="blank">Blank Chrome</option>{PORTALS.map(p=><option key={p} value={p}>{p}</option>)}</select><button className="my-btn dark" disabled={cloudOpening} onClick={()=>void openCloud()}>{cloudOpening?"Opening…":"Open private Chrome"}</button></div><p style={{fontSize:12}}>Private browser, maximum 15 minutes. Choose a named portal to save its encrypted login state. For a new verified company-site vacancy, use Fill next eligible vacancy inside the remote window. Final submission is manual. Do not resubmit any prior uncertain vacancy.</p></div>
     <div className="reference-panel" style={{marginBottom:16}}>
       <div className="my-label">Connection status</div>
       <div style={{display:"flex",alignItems:"center",gap:12,marginTop:8}}>
