@@ -40,3 +40,32 @@ test('health is distinct from requested enabled state and expires',async()=>{con
 test('source outage defers before launch only and revoked vacancy blocks',async()=>{const f=fixture();await f.call('owner',{action:'set_continuous',enabled:true});await f.call('owner',{action:'enqueue',origin:'continuous',job:f.job});const c=(await f.call('worker',{action:'claim',worker:'one'})).body.task;assert.equal((await f.call('worker',{action:'defer_prelaunch',task_id:c.task_id,lease:c.lease,outcome:'SOURCE_UNAVAILABLE'})).body.state,'QUEUED');f.db.prepare('UPDATE event_application_tasks SET retry_after=0').run();const d=(await f.call('worker',{action:'claim',worker:'two'})).body.task;assert.equal((await f.call('worker',{action:'finish',task_id:d.task_id,lease:d.lease,outcome:'JOB_REVERIFICATION_FAILED'})).body.state,'BLOCKED');});
 test('stale receipt lookup returns original task without authorizing launch',async()=>{const f=fixture();const a=await f.call('owner',{action:'enqueue',job:f.job});const old={...f.job,verified_at:'2020-01-01T00:00:00Z'};assert.equal((await f.call('owner',{action:'receipt',job:old})).body.task_id,a.body.task_id);assert.equal((await f.call('owner',{action:'receipt',job:{...old,target_url:old.target_url+'x'}})).status,409);assert.equal((await f.call('owner',{action:'receipt',job:{...old,event_id:'missing'}})).body.task_id,null);});
 test('ATS review is manual, and uncertain submission is not restartable',async()=>{for(const outcome of ['ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','AUTH_MANUAL_REQUIRED','SUBMISSION_UNCERTAIN']){const f=fixture();await f.call('owner',{action:'enqueue',job:f.job});const c=(await f.call('worker',{action:'claim',worker:'one'})).body.task;await f.call('worker',{action:'begin',task_id:c.task_id,lease:c.lease});const r=await f.call('worker',{action:'finish',task_id:c.task_id,lease:c.lease,outcome});assert.equal(r.body.state,outcome==='SUBMISSION_UNCERTAIN'?'UNKNOWN_OUTCOME':'ACTION_REQUIRED');if(outcome==='SUBMISSION_UNCERTAIN'){const rr=await f.call('owner',{action:'restart_reconciled',task_id:c.task_id,verified:true,reconciled:true,restart_confirmed:true,verified_at:new Date().toISOString()});assert.equal(rr.status,409);}}});
+
+test('owner can isolate an expired terminated Ashby attempt without clearing uncertainty or retrying aliases',async()=>{
+ const f=fixture();f.env.EVENT_APPROVED_HOSTS='jobs.ashbyhq.com';
+ const url='https://jobs.ashbyhq.com/example/3763c791-a387-4078-9ca4-00cbfbf9b1a6';
+ const job={...f.job,job_url:url,target_url:url};
+ const a=await f.call('owner',{action:'enqueue',job});assert.equal(a.status,202);
+ const c=(await f.call('worker',{action:'claim',worker:'test'})).body.task;
+ await f.call('worker',{action:'begin',task_id:c.task_id,lease:c.lease});
+ await f.call('worker',{action:'finish',task_id:c.task_id,lease:c.lease,outcome:'UNKNOWN'});
+ let row=f.db.prepare('SELECT * FROM event_application_tasks WHERE task_id=?').get(c.task_id);
+ const q={action:'quarantine_uncertain',task_id:c.task_id,expected_updated_at:row.updated_at,worker_terminated:true,confirm_no_retry:true};
+ assert.equal((await f.call('owner',q)).status,409);
+ f.db.prepare('UPDATE event_application_tasks SET lease_until=0 WHERE task_id=?').run(c.task_id);
+ // An alias already queued before isolation must also be blocked from claim.
+ const alias={...job,event_id:'alias',job_key:'owner_attested:alias',job_url:url+'/application?source=test',target_url:url+'/application?source=test'};
+ assert.equal((await f.call('owner',{action:'enqueue',job:alias})).status,202);
+ assert.equal((await f.call('worker',{action:'claim',worker:'test'})).body.task,null);
+ assert.equal((await f.call('worker',q)).status,400);
+ assert.equal((await f.call('owner',{...q,worker_terminated:false})).status,400);
+ const isolated=await f.call('owner',q);assert.equal(isolated.status,200);assert.equal(isolated.body.outcome,'SUBMISSION_UNCERTAIN');
+ row=f.db.prepare('SELECT * FROM event_application_tasks WHERE task_id=?').get(c.task_id);
+ assert.equal(row.state,'BLOCKED');assert.equal(row.stop_requested,1);assert.equal(row.launch_started,1);assert.equal(row.attempt,1);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM event_attempt_history WHERE task_id=? AND state='UNKNOWN_OUTCOME'").get(c.task_id).n,1);
+ assert.equal((await f.call('owner',{action:'restart_reconciled',task_id:c.task_id,verified:true,reconciled:true,restart_confirmed:true,verified_at:new Date().toISOString()})).status,409);
+ assert.equal((await f.call('owner',{action:'enqueue',job:{...alias,event_id:'another',job_key:'new-alias'}})).status,409);
+ const otherUrl='https://jobs.ashbyhq.com/example/11111111-2222-3333-4444-555555555555';
+ const other=await f.call('owner',{action:'enqueue',job:{...job,event_id:'different',job_key:'different',job_url:otherUrl,target_url:otherUrl}});assert.equal(other.status,202);
+ assert.equal((await f.call('worker',{action:'claim',worker:'test'})).body.task.task_id,other.body.task_id);
+});
