@@ -1,0 +1,30 @@
+// Authenticated private Railway workspace -> existing GitHub Actions execution.
+// A workspace may request at most one workflow; never repeat ambiguous dispatch.
+const reply=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private'}});
+const runner='https://autonomous-career-agent-private-data-production.up.railway.app';
+const valid=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const eq=(a,b)=>{if(typeof a!=='string'||a.length<32||typeof b!=='string')return false;let n=a.length^b.length;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return n===0};
+export async function onRequestPost({request,env}){
+ if(!eq(env.RAILWAY_RUNNER_API_KEY, (request.headers.get('Authorization')||'').replace(/^Bearer /,''))||!request.headers.get('Authorization')?.startsWith('Bearer '))return reply({detail:'Unauthorized'},401);
+ if(!env.DB||env.EVENT_PREVIEW_ENABLED!=='1'||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1'||env.APIFY_VALIDATION_TOKEN||env.GH_REPO_OWNER!=='anuroop258'||env.GH_REPO_NAME!=='autonomous-career-agent-cloud'||!env.GH_DISPATCH_TOKEN||String(env.RAILWAY_RUNNER_URL||'').replace(/\/$/,'')!==runner)return reply({detail:'Visible execution not configured'},503);
+ let b;try{b=await request.json()}catch{return reply({detail:'Invalid request'},400)}
+ if(!b||Object.keys(b).length!==1||!valid(b.workspace_id))return reply({detail:'Invalid workspace'},400);
+ try{
+  const [control,legacy,event]=await Promise.all([env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first(),env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')").first()]);
+  if(!control||!legacy||!event||control.enabled||legacy.n||event.n)return reply({detail:'Another execution is active or requires reconciliation'},409);
+  const available=await fetch(runner+'/workspace/available',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(b)});
+  if(!available.ok||!(await available.json()).available)return reply({detail:'Workspace unavailable'},409);
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS visible_fill_requests (workspace_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at INTEGER NOT NULL)').run();
+  const row=await env.DB.prepare("INSERT INTO visible_fill_requests(workspace_id,status,created_at) VALUES(?,'dispatching',?) ON CONFLICT(workspace_id) DO NOTHING RETURNING workspace_id").bind(b.workspace_id,Math.floor(Date.now()/1000)).first();
+  if(!row)return reply({detail:'Workspace already requested; no duplicate dispatch'},409);
+  const r=await fetch('https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud/actions/workflows/visible-fill.yml/dispatches',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_DISPATCH_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'CareerAgent-visible-fill','X-GitHub-Api-Version':'2022-11-28'},body:JSON.stringify({ref:'main',inputs:{workspace_id:b.workspace_id}})});
+  await env.DB.prepare('UPDATE visible_fill_requests SET status=? WHERE workspace_id=?').bind(r.status===204?'accepted':'rejected',b.workspace_id).run();
+  return r.status===204?reply({accepted:true},202):reply({detail:'Workflow dispatch rejected'},502);
+ }catch{return reply({detail:'Dispatch outcome not confirmed; do not retry'},502)}
+}
+
+export async function onRequestGet({request,env}){
+ if(!eq(env.RAILWAY_RUNNER_API_KEY,(request.headers.get('Authorization')||'').replace(/^Bearer /,''))||!request.headers.get('Authorization')?.startsWith('Bearer '))return reply({detail:'Unauthorized'},401);
+ const id=new URL(request.url).searchParams.get('workspace_id');if(!valid(id))return reply({detail:'Invalid workspace'},400);
+ try{const row=await env.DB.prepare('SELECT status FROM visible_fill_requests WHERE workspace_id=?').bind(id).first();return reply({status:row?.status??'not_requested'});}catch{return reply({status:'not_requested'});}
+}
