@@ -19,8 +19,8 @@ export async function onRequestGet({env}){
   const legacy=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
   if(legacy.n)return reply({ready:false,detail:'Legacy task lane is occupied'},409);
   stage='event_task_schema';
-  await env.DB.prepare('SELECT COUNT(*) AS n FROM event_application_tasks').first();
-  return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true});
+  const queue=await env.DB.prepare("SELECT SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state='CLAIMED' THEN 1 ELSE 0 END) AS claimed FROM event_application_tasks").first();
+  return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true,queued_tasks:queue.queued||0,claimed_tasks:queue.claimed||0});
  }catch{return reply({ready:false,detail:'Event runtime configuration or schema unavailable',stage,configuration_checks:{event_enabled:env.EVENT_PREVIEW_ENABLED==='1',db_bound:!!env.DB,owner_key_ready:String(env.EVENT_OWNER_KEY||'').length>=32,worker_key_ready:String(env.EVENT_WORKER_KEY||'').length>=32,keys_independent:!!env.EVENT_OWNER_KEY&&env.EVENT_OWNER_KEY!==env.EVENT_WORKER_KEY,runner_key_ready:String(env.RAILWAY_RUNNER_API_KEY||'').length>=32}},503);}
 }
 export async function onRequestPost({request,env}){
@@ -42,7 +42,11 @@ export async function onRequestPost({request,env}){
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
   const response=await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results})});
-  if(!response.ok)return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status},502);
+  if(!response.ok){
+   let diagnostic={};try{diagnostic=await response.json();}catch{}
+   const safe=v=>typeof v==='string'&&/^[A-Za-z_]{1,80}$/.test(v)?v:null;
+   return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status,worker_error_type:safe(diagnostic.error_type),worker_stage:safe(diagnostic.worker_stage),worker_http_status:Number.isInteger(diagnostic.worker_http_status)?diagnostic.worker_http_status:null},502);
+  }
   const result=await response.json();
   if(result.applications_submitted!==0)return reply({status:'UNKNOWN_OUTCOME',detail:'Submission state uncertain; stop and reconcile'},502);
   return reply({status:result.status,outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
