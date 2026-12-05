@@ -76,12 +76,12 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
  <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Apply by URL</h2><p>Paste a supported official Ashby, Lever or Greenhouse vacancy URL. CareerAgent verifies eligibility, opens the private cloud browser and fills the exact vacancy. Final submission remains manual.</p>
+ <h2>Apply by URL</h2><p>Paste an official vacancy URL from Ashby, Lever, Greenhouse, Workday, Workable or SmartRecruiters. CareerAgent verifies eligibility, opens the private cloud browser and fills the exact vacancy. Final submission remains manual.</p>
  <form onSubmit={e=>{e.preventDefault();void launchExactUrl();}}>
  <label>Exact application URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
  <button className="my-btn dark" disabled={busy||!url.trim()||c?.enabled===true}>{busy?"Opening private browser…":"Apply by URL (fill only)"}</button>
  {c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
- <p>Only approved employer boards are supported. Unsupported or previously uncertain vacancies are rejected explicitly; no fallback to a different job.</p>
+ <p>Hosted ATS postings must pass exact vacancy verification. Custom employer domains and unsupported redirects remain blocked; no fallback to a different job.</p>
  </form></section>
  <section className="reference-panel" style={{marginBottom:16}}>
  <h2>Individual portal runs</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
