@@ -69,3 +69,37 @@ test('owner can isolate an expired terminated Ashby attempt without clearing unc
  const other=await f.call('owner',{action:'enqueue',job:{...job,event_id:'different',job_key:'different',job_url:otherUrl,target_url:otherUrl}});assert.equal(other.status,202);
  assert.equal((await f.call('worker',{action:'claim',worker:'test'})).body.task.task_id,other.body.task_id);
 });
+
+test('bounded human pause retains the lease, requires owner approval and permits only one same-lease resume',async()=>{
+ const f=fixture();await f.call('owner',{action:'enqueue',job:f.job});
+ const c=(await f.call('worker',{action:'claim',worker:'test'})).body.task;
+ const ident={task_id:c.task_id,lease:c.lease};
+ assert.equal((await f.call('worker',{action:'pause_human',...ident,outcome:'CAPTCHA_REQUIRED'})).status,409);
+ await f.call('worker',{action:'begin',...ident});
+ assert.equal((await f.call('worker',{action:'pause_human',...ident,outcome:'READY_TO_SUBMIT'})).status,400);
+ assert.equal((await f.call('worker',{action:'pause_human',...ident,outcome:'CAPTCHA_REQUIRED'})).body.outcome,'HUMAN_PAUSE:CAPTCHA_REQUIRED');
+ await f.call('owner',{action:'enqueue',job:{...f.job,job_key:'other',event_id:'other',job_url:f.job.job_url+'2',target_url:f.job.target_url+'2'}});
+ assert.equal((await f.call('worker',{action:'claim',worker:'other'})).body.task,null);
+ assert.equal((await f.call('worker',{action:'begin_human_resume',...ident})).status,409);
+ const confirm={action:'confirm_human_resume',task_id:c.task_id,verified:true,confirm_no_submission:true,pause_reason:'CAPTCHA_REQUIRED'};
+ assert.equal((await f.call('worker',confirm)).status,400);
+ assert.equal((await f.call('owner',{...confirm,confirm_no_submission:false})).status,400);
+ assert.equal((await f.call('owner',confirm)).body.outcome,'HUMAN_RESUME_CONFIRMED');
+ assert.equal((await f.call('worker',{action:'heartbeat',...ident})).body.outcome,'HUMAN_RESUME_CONFIRMED');
+ assert.equal((await f.call('worker',{action:'begin_human_resume',...ident})).body.launch_started,1);
+ assert.equal((await f.call('worker',{action:'begin_human_resume',...ident})).status,409);
+ assert.equal((await f.call('worker',{action:'pause_human',...ident,outcome:'LOGIN_REQUIRED'})).status,409);
+ assert.equal((await f.call('worker',{action:'finish',...ident,outcome:'CAPTCHA_REQUIRED'})).body.state,'ACTION_REQUIRED');
+});
+test('expired, cancelled or mismatched human pause cannot resume',async()=>{
+ for(const kind of ['expired','stopped','wrong_reason']){
+  const f=fixture();await f.call('owner',{action:'enqueue',job:f.job});
+  const c=(await f.call('worker',{action:'claim',worker:'test'})).body.task;
+  const id={task_id:c.task_id,lease:c.lease};
+  await f.call('worker',{action:'begin',...id});await f.call('worker',{action:'pause_human',...id,outcome:'OTP_REQUIRED'});
+  if(kind==='expired')f.db.prepare('UPDATE event_application_tasks SET lease_until=0').run();
+  if(kind==='stopped')await f.call('owner',{action:'cancel',task_id:c.task_id});
+  const r=await f.call('owner',{action:'confirm_human_resume',task_id:c.task_id,verified:true,confirm_no_submission:true,pause_reason:kind==='wrong_reason'?'LOGIN_REQUIRED':'OTP_REQUIRED'});
+  assert.equal(r.status,409);
+ }
+});

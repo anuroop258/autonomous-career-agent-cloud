@@ -27,7 +27,8 @@ export async function normalize(job,env){
  return p;
 }
 async function body(request){const raw=await request.text();if(raw.length>24000)throw Error('request too large');return JSON.parse(raw);}
-const actionOutcomes=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','RECOVERY_TAB_LOST','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','MANUAL_DISCLOSURES','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','ATS_TAB_AMBIGUOUS']);
+const humanChallenges=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK']);
+const actionOutcomes=new Set(['SECURITY_CHECK','CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','RECOVERY_TAB_LOST','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','MANUAL_DISCLOSURES','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','ATS_TAB_AMBIGUOUS']);
 const knownBlocked=new Set(['QUESTION_UNRESOLVED','FORM_NOT_READY','TARGET_VACANCY_MISMATCH','JOB_EXPIRED','APPLY_BUTTON_NOT_FOUND','ACCESS_DENIED','FORM_ERROR','FAILED','RESUME_UPLOAD_FAILED','ALREADY_APPLIED','FILLED_BY_FALLBACK','FILLED_BY_GOOGLE_FORM','TIMEOUT','STALE_VERIFICATION','JOB_REVERIFICATION_FAILED','ATS_SCOPE_UNRESOLVED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','RESUME_REQUIRED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','NAVIGATION_STALLED','SESSION_MISMATCH','EXTERNAL_AUTH_OR_REDIRECT','RUN_IN_PROGRESS','HISTORY_UNAVAILABLE','ATS_PREVIEW_DISABLED']);
 // Canonical Ashby vacancy identity; other providers remain fenced until reviewed.
 function ashbyPostingId(url){
@@ -111,6 +112,12 @@ export async function handle({request,env},role){
   const r=await stmt("UPDATE event_application_tasks SET state='BLOCKED',outcome='SUBMISSION_UNCERTAIN',stop_requested=1,updated_at=? WHERE task_id=? AND state='UNKNOWN_OUTCOME' AND outcome IN ('UNKNOWN','LEASE_EXPIRED') AND launch_started=1 AND updated_at=? AND lease_until<=? AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='CLAIMED') RETURNING task_id,state,outcome",t,id,b.expected_updated_at,t).first();
   return json(r||{error:'Task changed or another worker is active'},r?200:409);
  }
+ if(role==='owner'&&b.action==='confirm_human_resume'){
+  if(b.confirm_no_submission!==true||b.verified!==true||!text(b.task_id,100)||typeof b.pause_reason!=='string'||!humanChallenges.has(b.pause_reason))return json({error:'Explicit human verification and no-submission confirmation required'},400);
+  const t=now();
+  const r=await stmt("UPDATE event_application_tasks SET outcome='HUMAN_RESUME_CONFIRMED',updated_at=? WHERE task_id=? AND state='CLAIMED' AND outcome=? AND launch_started=1 AND lease_until>? AND stop_requested=0 RETURNING state,outcome",t,b.task_id,'HUMAN_PAUSE:'+b.pause_reason,t).first();
+  return json(r||{error:'Live manual session expired or already resumed'},r?200:409);
+ }
  if(role==='owner'&&b.action==='cancel'){
   const r=await stmt("UPDATE event_application_tasks SET state=CASE WHEN state='QUEUED' THEN 'CANCELLED' ELSE state END,stop_requested=1,updated_at=? WHERE task_id=? AND state IN ('QUEUED','CLAIMED') RETURNING state",now(),String(b.task_id||'')).first();return json(r||{error:'not cancellable'},r?200:409);
  }
@@ -151,10 +158,19 @@ export async function handle({request,env},role){
   await stmt("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='LEASE_EXPIRED',updated_at=? WHERE state='CLAIMED' AND lease_until<=?",t,t).run();
   const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t).first();return json({task:r||null});
  }
- if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify'].includes(b.action)){
+ if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify','pause_human','begin_human_resume'].includes(b.action)){
   const id=String(b.task_id||''),lease=String(b.lease||''),t=now();
   if(b.action==='heartbeat'){
-   const r=await stmt("UPDATE event_application_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? RETURNING stop_requested",t+300,t,id,lease,t).first();return json(r||{error:'lease lost'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? RETURNING stop_requested,outcome",t+300,t,id,lease,t).first();return json(r||{error:'lease lost'},r?200:409);
+  }
+  if(b.action==='pause_human'){
+   if(!humanChallenges.has(b.outcome))return json({error:'Not a supported human challenge'},400);
+   const r=await stmt("UPDATE event_application_tasks SET outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=1 AND stop_requested=0 AND (outcome IS NULL OR outcome NOT LIKE 'HUMAN_%') RETURNING state,outcome",'HUMAN_PAUSE:'+b.outcome,t,id,lease,t).first();
+   return json(r||{error:'Human pause unavailable'},r?200:409);
+  }
+  if(b.action==='begin_human_resume'){
+   const r=await stmt("UPDATE event_application_tasks SET outcome='HUMAN_RESUMING',updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=1 AND stop_requested=0 AND outcome='HUMAN_RESUME_CONFIRMED' RETURNING launch_started,outcome",t,id,lease,t).first();
+   return json(r||{error:'Human resume not authorized'},r?200:409);
   }
   if(b.action==='reverify'){
    const stamp=Date.parse(b.verified_at)/1000;
