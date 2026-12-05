@@ -24,6 +24,8 @@ def main(private_dir):
                 path=PurePosixPath(info.filename)
                 if path.is_absolute() or '..' in path.parts or '\\' in info.filename:raise ValueError('unsafe source')
             archive.extractall(root)
+        from event_runtime_bootstrap import apply_engine_patch
+        apply_engine_patch(private_dir,root)
         sys.path.insert(0,str(root))
         sys.path.insert(0,str(private_dir/'runner'))
         from discovery_service import restore_matcher

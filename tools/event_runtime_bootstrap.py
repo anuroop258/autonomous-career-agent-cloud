@@ -11,6 +11,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*a,**k): return None
 opener=urllib.request.build_opener(NoRedirect())
 
+def apply_engine_patch(private_dir,root):
+ # Preserve the pinned archive; use the same reviewed compatibility patch as
+ # the provider Docker build. Never use a shell or expose patch output.
+ patch=private_dir/'runner'/'engine-compatibility.patch'
+ if not patch.exists():return False  # compatible with the previous private release
+ if patch.is_symlink() or not patch.is_file() or patch.stat().st_size>16384:
+  raise ValueError('invalid engine compatibility patch')
+ import subprocess
+ subprocess.run(['patch','--batch','--fuzz=0','--directory',str(root),'-p1','-i',str(patch.resolve())],check=True,capture_output=True,timeout=15)
+ return True
+
 def posting_identity(url,identity):
  # The pinned V7 parser predates Ashby's documented applyUrl suffix. Normalize
  # only this hosted alias, then keep using its strict provider/board/job parser.
@@ -45,6 +56,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None):
     path=PurePosixPath(info.filename)
     if path.is_absolute() or '..' in path.parts or '\\' in info.filename:raise ValueError('unsafe source')
    archive.extractall(root)
+  apply_engine_patch(private_dir,root)
   with contextlib.redirect_stdout(io.StringIO()):private_bundle.decrypt(private_dir/'career-agent-private.enc',root,key.encode())
   shutil.copyfile(Path(__file__).resolve().parents[1]/'role_config.json',root/'role_config.json')
   sys.path.insert(0,str(root))
