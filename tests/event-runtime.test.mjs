@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {onRequest} from '../functions/_middleware.js';
-import {onRequestPost} from '../functions/api/worker/event-runtime.js';
+import {onRequestPost,onRequestGet} from '../functions/api/worker/event-runtime.js';
 const env=()=>({EVENT_PREVIEW_ENABLED:'1',EVENT_OWNER_KEY:'O'.repeat(40),EVENT_WORKER_KEY:'W'.repeat(40),DASHBOARD_API_KEY:'root-control',RAILWAY_RUNNER_URL:'https://fixture.up.railway.app',RAILWAY_RUNNER_API_KEY:'R'.repeat(40),DB:{prepare(){throw Error('not expected')}}});
 test('independent worker key grants only the original event lease route',async()=>{
  const e=env();let calls=0;
@@ -61,4 +61,13 @@ test('Railway visible workspace is not rejected simply because Apify is configur
  assert.equal((await call({...body,provider:'apify'})).status,400);
  assert.equal((await call({...body,workspace_id:'invalid'})).status,400);
  assert.equal(calls,0);
+});
+
+test('selection preflight reads existing event identities without provider execution or writes',async(t)=>{
+ const e=env(), prior=[{job_key:'lever:fixture',job_url:'https://jobs.lever.co/example/123',target_url:'https://jobs.lever.co/example/123/apply'}];
+ let calls=0;
+ t.mock.method(globalThis,'fetch',async(url)=>{calls++;assert.equal(url,'https://fixture.up.railway.app/health');return Response.json({mode:'bounded_fill_only',engine_present:true,applications_enabled:false})});
+ e.DB={prepare(sql){assert.match(sql,/^SELECT /);return {first:async()=>sql.includes('SUM(')?{queued:0,claimed:0}:{n:0},all:async()=>({success:true,results:prior})}}};
+ const result=await onRequestGet({env:e,request:new Request('https://site.example/api/worker/event-runtime?selection=1')});
+ assert.equal(result.status,200);assert.deepEqual((await result.json()).selection_exclusions,prior);assert.equal(calls,1);
 });

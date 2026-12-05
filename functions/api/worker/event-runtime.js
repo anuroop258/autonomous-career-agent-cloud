@@ -100,7 +100,14 @@ export async function onRequestGet({env,request}){
   if(unsafe.n)return reply({ready:false,detail:'Uncertain execution requires reconciliation; queued work preserved',applications_enabled:false},409);
   stage='event_task_schema';
   const queue=await env.DB.prepare("SELECT SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state='CLAIMED' THEN 1 ELSE 0 END) AS claimed FROM event_application_tasks").first();
-  return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true,queued_tasks:queue.queued||0,claimed_tasks:queue.claimed||0});
+  let selection={};
+  if(query.searchParams.get('selection')==='1'){
+   stage='selection_history';
+   const prior=await env.DB.prepare("SELECT job_key,json_extract(payload,'$.job_url') AS job_url,json_extract(payload,'$.target_url') AS target_url FROM event_application_tasks LIMIT 10001").all();
+   if(!prior.success||!Array.isArray(prior.results)||prior.results.length>10000)return reply({ready:false,detail:'Selection history unavailable',stage},503);
+   selection={selection_exclusions:prior.results};
+  }
+  return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true,queued_tasks:queue.queued||0,claimed_tasks:queue.claimed||0,...selection});
  }catch{return reply({ready:false,detail:'Event runtime configuration or schema unavailable',stage,configuration_checks:{event_enabled:env.EVENT_PREVIEW_ENABLED==='1',db_bound:!!env.DB,owner_key_ready:String(env.EVENT_OWNER_KEY||'').length>=32,worker_key_ready:String(env.EVENT_WORKER_KEY||'').length>=32,keys_independent:!!env.EVENT_OWNER_KEY&&env.EVENT_OWNER_KEY!==env.EVENT_WORKER_KEY,runner_key_ready:String(env.RAILWAY_RUNNER_API_KEY||'').length>=32}},503);}
 }
 export async function onRequestPost({request,env}){
