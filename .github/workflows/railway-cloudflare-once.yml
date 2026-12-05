@@ -25,7 +25,7 @@ jobs:
           CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
         run: |
           python - <<'PY'
-          import os,json,urllib.request,urllib.error,sys
+          import os,json,urllib.request,urllib.error,sys,time
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs):
                   return None
@@ -42,7 +42,12 @@ jobs:
                   try: return e.code,json.loads(e.read(16384))
                   except Exception: return e.code,{}
           try:
-              code,ledger=call("GET")
+              # Retry only read-only deployment checks; never retry the validation POST.
+              for poll in range(31):
+                  code,ledger=call("GET")
+                  if code==200 and ledger.get("diagnostics",{}).get("deployment_commit")=="a466cd320e59b73f457b8f5afcace9394d9b65e7":
+                      break
+                  if poll<30: time.sleep(2)
               print("Ledger preflight HTTP",code)
               if code!=200 or ledger.get("mode")!="synthetic_validation_only": sys.exit("Ledger unavailable; nothing invoked")
               diagnostics=ledger.get("diagnostics",{})
