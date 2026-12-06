@@ -1,6 +1,7 @@
 import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.js';
 // Existing integration-key protection comes from _middleware. This is fill-only.
-import {handle} from '../../_lib/event_delivery_preview.js';
+import {handle,normalize} from '../../_lib/event_delivery_preview.js';
+import {samePosting} from '../../_lib/owner_url_batch.js';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 function runtime(env){
  if(env.EVENT_PREVIEW_ENABLED!=='1'||!env.DB||String(env.EVENT_OWNER_KEY||'').length<32||String(env.EVENT_WORKER_KEY||'').length<32||env.EVENT_OWNER_KEY===env.EVENT_WORKER_KEY)throw Error('Independent event credentials are not ready');
@@ -110,6 +111,29 @@ export async function onRequestGet({env,request}){
   return reply({ready:true,mode:'bounded_fill_only',applications_enabled:false,independent_worker_key:true,queued_tasks:queue.queued||0,claimed_tasks:queue.claimed||0,...selection});
  }catch{return reply({ready:false,detail:'Event runtime configuration or schema unavailable',stage,configuration_checks:{event_enabled:env.EVENT_PREVIEW_ENABLED==='1',db_bound:!!env.DB,owner_key_ready:String(env.EVENT_OWNER_KEY||'').length>=32,worker_key_ready:String(env.EVENT_WORKER_KEY||'').length>=32,keys_independent:!!env.EVENT_OWNER_KEY&&env.EVENT_OWNER_KEY!==env.EVENT_WORKER_KEY,runner_key_ready:String(env.RAILWAY_RUNNER_API_KEY||'').length>=32}},503);}
 }
+// A new explicitly requested fill-only preview may reuse a prior *completed dry-run*
+ // review. It never resumes an expired tab or grants submission permission.
+export async function requeueReviewedPreview(env,previous,candidate,workspaceId,exactTarget,history){
+ if(!workspaceId||!exactTarget||!matchesManualTarget(exactTarget,candidate)||previous.attempt>=3||previous.launch_started!==1||previous.stop_requested!==0||!((previous.state==='ACTION_REQUIRED'&&previous.outcome==='ATS_REVIEW_READY')||(previous.state==='DRY_RUN_READY'&&previous.outcome==='READY_TO_SUBMIT')))return false;
+ const old=JSON.parse(previous.payload);
+ if(old.mode!=='dry_run'||old.source==='owner_url'||old.parked_resume||!matchesManualTarget(exactTarget,old)||!['job_key','source','title','company','job_url','target_url','profile_platform'].every(k=>old[k]===candidate[k]))return false;
+ if(!history?.success||!Array.isArray(history.results)||history.results.length>10000||history.results.some(x=>['APPLIED','SUBMITTED','ALREADY_APPLIED','CONFIRMED','EXTERNAL_SUBMITTED'].includes(String(x.status).trim().toUpperCase())&&(samePosting(x.url,old.job_url)||samePosting(x.url,old.target_url))))return false;
+ const p=await normalize({...old,verified_at:candidate.verified_at,eligible:true,verified:true},env);
+ const payload=JSON.stringify(p),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload))),x=>x.toString(16).padStart(2,'0')).join('');
+ // Require the current reserved exact workspace, unchanged original row, no prior
+ // submission intent of any kind, and no other live work. Existing attempt
+ // history trigger preserves the old review; this is not a second vacancy row.
+ const row=await env.DB.prepare(`UPDATE event_application_tasks SET state='QUEUED',origin='manual',payload=?,payload_hash=?,lease=NULL,lease_until=NULL,outcome=NULL,retry_after=0,launch_started=0,resume_lease=NULL,resume_url=NULL,last_verified_at=NULL,updated_at=?
+ WHERE task_id=? AND payload_hash=? AND attempt=? AND attempt<3 AND stop_requested=0 AND launch_started=1
+ AND ((state='ACTION_REQUIRED' AND outcome='ATS_REVIEW_READY') OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT'))
+ AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id OR i.state IN ('RESERVED','UNCERTAIN'))
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME'))
+ AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+ AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
+ AND EXISTS(SELECT 1 FROM visible_fill_requests v JOIN visible_fill_targets x ON x.workspace_id=v.workspace_id WHERE v.workspace_id=? AND v.status='executing' AND x.job_url=?)
+ RETURNING task_id`).bind(payload,hash,Math.floor(Date.now()/1000),previous.task_id,previous.payload_hash,previous.attempt,workspaceId,exactTarget).first();
+ return Boolean(row);
+}
 export async function onRequestPost({request,env}){
  let origin;try{origin=runtime(env);}catch{return reply({detail:'Event runtime not configured'},503);}
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Native and fill-only lanes must not overlap'},409);
@@ -133,7 +157,7 @@ export async function onRequestPost({request,env}){
   const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
   if(!budget.can_reserve_one_run)return reply({detail:'Apify free-credit balance or idle capacity not verified; no execution sent',budget},409);
  }
- let history;
+ let history,exactTarget=null;
  if(body.workspace_id){
   history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
   if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
@@ -144,6 +168,7 @@ export async function onRequestPost({request,env}){
    if(!body.candidate)return reply({detail:'Visible execution requires a verified candidate'},400);
    await env.DB.prepare(targetSchema).run();
    const target=await env.DB.prepare('SELECT job_url FROM visible_fill_targets WHERE workspace_id=?').bind(body.workspace_id).first();
+   exactTarget=target?.job_url||null;
    if(target&&!matchesManualTarget(target.job_url,body.candidate))return reply({detail:'Candidate does not match owner-selected URL'},409);
    const r=await fetch(origin+'/workspace/available',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({workspace_id:body.workspace_id})});
    if(!r.ok||!(await r.json()).available)return reply({detail:'Workspace no longer available'},409);
@@ -154,15 +179,17 @@ export async function onRequestPost({request,env}){
  if(body.candidate){
   const outstanding=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED')").first();
   if(outstanding.n)return reply({detail:'Drain existing event work before a one-off candidate'},409);
-  const previous=await env.DB.prepare('SELECT task_id,state,outcome,launch_started,attempt,payload FROM event_application_tasks WHERE job_key=?').bind(body.candidate.job_key).first();
+  const previous=await env.DB.prepare('SELECT task_id,state,outcome,launch_started,attempt,payload,payload_hash,stop_requested FROM event_application_tasks WHERE job_key=?').bind(body.candidate.job_key).first();
   let gatewayBody={action:'enqueue',origin:'manual',job:body.candidate};
+  let reused=false;
   if(previous){
+   if(body.workspace_id&&exactTarget){try{reused=await requeueReviewedPreview(env,previous,body.candidate,body.workspace_id,exactTarget,history);}catch{return reply({detail:'Reviewed preview continuation unavailable; original history retained'},409);}}
    const old=JSON.parse(previous.payload);
-   if(previous.state!=='BLOCKED'||previous.launch_started!==0||previous.attempt>=3||!['JOB_REVERIFICATION_FAILED','STALE_VERIFICATION'].includes(previous.outcome)||!['job_key','source','title','company','job_url','target_url','profile_platform'].every(k=>old[k]===body.candidate[k]))return reply({detail:'Existing task requires reconciliation; no duplicate or uncertain retry'},409);
+   if(!reused&&(previous.state!=='BLOCKED'||previous.launch_started!==0||previous.attempt>=3||!['JOB_REVERIFICATION_FAILED','STALE_VERIFICATION'].includes(previous.outcome)||!['job_key','source','title','company','job_url','target_url','profile_platform'].every(k=>old[k]===body.candidate[k])))return reply({detail:'Existing task requires reconciliation; no duplicate or uncertain retry'},409);
    // Only known prelaunch verification failures, never an uncertain browser outcome.
    gatewayBody={action:'restart_reconciled',task_id:previous.task_id,reconciled:true,verified:true,restart_confirmed:true,verified_at:body.candidate.verified_at};
   }
-  const enqueue=await handle({env,request:new Request('https://autonomous-career-agent-cloud.pages.dev/api/automation/event-preview',{method:'POST',headers:{'X-Event-Key':env.EVENT_OWNER_KEY,'Content-Type':'application/json'},body:JSON.stringify(gatewayBody)})},'owner');
+  const enqueue=reused?reply({reused:true},202):await handle({env,request:new Request('https://autonomous-career-agent-cloud.pages.dev/api/automation/event-preview',{method:'POST',headers:{'X-Event-Key':env.EVENT_OWNER_KEY,'Content-Type':'application/json'},body:JSON.stringify(gatewayBody)})},'owner');
   if(!enqueue.ok)return reply({detail:'Verified candidate was rejected by the original gateway'},enqueue.status);
  }
  // Authoritative history is provided in memory; never restore an old DB over D1.
