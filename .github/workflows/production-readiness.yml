@@ -47,6 +47,22 @@ jobs:
                   return error.code, {}
               except Exception:
                   return 0, {}
+          # Confirm real HTML content, not the SPA fallback, with no login.
+          import time
+          for path,title in [('/privacy.html','<title>Privacy policy | CareerAgent</title>'),('/terms.html','<title>Terms of use | CareerAgent</title>')]:
+              ok=False
+              for attempt in range(8):
+                  try:
+                      request=urllib.request.Request(origin+path,headers={'User-Agent':'CareerAgent-public-policy-check/1.0','Cache-Control':'no-cache'})
+                      with opener.open(request,timeout=10) as response:
+                          raw=response.read(128000).decode('utf-8')
+                          ok=response.status==200 and 'text/html' in response.headers.get('Content-Type','') and title in raw
+                  except Exception:
+                      ok=False
+                  if ok:break
+                  time.sleep(8)
+              print(json.dumps({'check':'public_policy','path':path,'verified':ok}),flush=True)
+              if not ok:raise SystemExit('Public policy page not deployed; no writes')
           auth = {'X-API-Key': control}
           code, value = read('/api/health')
           print(json.dumps({'check':'dashboard_health','http':code,
