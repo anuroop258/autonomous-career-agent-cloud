@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install cryptography PyMuPDF python-dotenv requests google-genai
-      - name: Verify strict entry-level gate before scanning
+      - name: Verify corrected entry-level gate before scanning
         run: python -m unittest discover -s tests -p test_entry_level_gate.py
       - name: Select one new eligible vacancy and use the existing bounded execution and persistence path
         env:
@@ -49,6 +49,12 @@ jobs:
           def guarded_api(url,method='GET',data=None,token=None,control=False):
               global posts
               if url==endpoint and method=='GET':
+                  ac,ad=original_api(endpoint+'?dispatch_audit=1',token=token,control=control)
+                  counts=ad.get('diagnostic',{}).get('counts',{})
+                  required=('dispatch_active','claimed','unknown_outcomes','native_active','visible_active','manual_queued','continuous_ready','enabled')
+                  if ac!=200 or any(type(counts.get(k)) is not int or counts[k]!=0 for k in required):
+                      print('ONE_FILL_DISPATCH_FENCE',ac,{k:counts.get(k) for k in required})
+                      raise RuntimeError('Existing dispatch fence')
                   code,value=original_api(endpoint+'?selection=1',token=token,control=control)
                   if code!=200 or value.get('ready') is not True:
                       print('ONE_FILL_PREFLIGHT_REJECTED',code)
@@ -69,7 +75,8 @@ jobs:
           def select_one(private_dir,bundle,key,visible=False,job_url=None,exclusions=()):
               # Reuse the existing verified manual ranking and history filter; no fabricated posting or workspace.
               if visible or job_url:raise RuntimeError('Unexpected workspace request')
-              return original_select(private_dir,bundle,key,visible=True,exclusions=history)
+              selected,stats=original_select(private_dir,bundle,key,visible=True,exclusions=history)
+              return selected,stats
           boot.api=guarded_api
           boot.select_candidate=select_one
           try:
