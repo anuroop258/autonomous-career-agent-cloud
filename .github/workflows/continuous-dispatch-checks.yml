@@ -27,7 +27,7 @@ jobs:
       - run: python -m py_compile tools/event_runtime_bootstrap.py tools/vacancy_ranking.py
   # Read-only smoke for this existing integration PR; no execution provider.
   shadow-readiness:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/continuous-queue-dispatch-20261205'
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'feat/continuous-queue-dispatch-20261205' || github.head_ref == 'audit/live-discovery-20261206')
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: anuroop258/autonomous-career-agent-private-data
-          ref: f4eac67e98cf1ed34392a6ee861ca4baf6add5e2
+          ref: 51d041f50af25d327a0882bddf967d38a763509c
           token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
           path: private-data
           persist-credentials: false
