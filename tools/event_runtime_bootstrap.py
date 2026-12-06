@@ -236,16 +236,18 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   if code not in (200,201):raise RuntimeError('Encrypted state persistence unconfirmed; do not rerun task')
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
- if result.get('status')=='UNKNOWN_OUTCOME' or result.get('applications_submitted')!=0:
+ submitted=(result.get('applications_submitted')==1 and result.get('submission_confirmed') is True and result.get('outcome')=='SUBMITTED' and result.get('status')=='SUBMITTED' and bool(updated))
+ if result.get('status')=='UNKNOWN_OUTCOME' or (result.get('applications_submitted')!=0 and not submitted):
   visible_result(workspace_id,'action_required',required=bool(workspace_id))
   raise RuntimeError('Provider outcome uncertain; reconciliation required')
  visible_result(workspace_id,'review_ready' if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated else 'persistence_incomplete' if result.get('outcome')=='STATE_PERSISTENCE_INCOMPLETE' or not updated else 'action_required',required=bool(workspace_id))
  if dispatch_id:
+  if submitted:return 0 # confirmed receipt AND persisted encrypted state
   if result.get('applications_submitted')!=0 or result.get('status')=='UNKNOWN_OUTCOME':raise RuntimeError('Continuous execution outcome uncertain')
   # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
   if result.get('outcome')=='SOURCE_UNAVAILABLE' and result.get('status') in ('QUEUED','BLOCKED') and not updated:return 0
   if result.get('outcome') in ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION') or result.get('status')=='IDLE':return 0
-  if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') and updated:return 0
+  if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','RESUME_TAILORING_REQUIRED') and updated:return 0
   raise RuntimeError('Continuous execution requires review or persistence reconciliation')
  return 0 if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') else 3
 

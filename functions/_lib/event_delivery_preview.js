@@ -13,7 +13,7 @@ function validUrl(s,hosts){
  return s;
 }
 export async function normalize(job,env){
- if(!job||typeof job!=='object'||job.schema_version!==1||!Object.hasOwn(ports,job.profile_platform))throw Error('invalid schema or platform');
+ if(!job||typeof job!=='object'||job.schema_version!==1||!Object.hasOwn(ports,job.profile_platform)||job.source==='owner_url')throw Error('invalid schema, platform or reserved source');
  const hosts=new Set(String(env.EVENT_APPROVED_HOSTS||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean));
  const keys=['source','event_id','job_key','title','company','first_seen_at','verified_at'];
  for(const k of keys)if(!text(job[k]))throw Error('invalid '+k);
@@ -29,7 +29,7 @@ export async function normalize(job,env){
 async function body(request){const raw=await request.text();if(raw.length>24000)throw Error('request too large');return JSON.parse(raw);}
 const humanChallenges=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK']);
 const actionOutcomes=new Set(['SECURITY_CHECK','CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','RECOVERY_TAB_LOST','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','MANUAL_DISCLOSURES','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','ATS_TAB_AMBIGUOUS']);
-const knownBlocked=new Set(['QUESTION_UNRESOLVED','FORM_NOT_READY','TARGET_VACANCY_MISMATCH','JOB_EXPIRED','APPLY_BUTTON_NOT_FOUND','ACCESS_DENIED','FORM_ERROR','FAILED','RESUME_UPLOAD_FAILED','ALREADY_APPLIED','FILLED_BY_FALLBACK','FILLED_BY_GOOGLE_FORM','TIMEOUT','STALE_VERIFICATION','JOB_REVERIFICATION_FAILED','ATS_SCOPE_UNRESOLVED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','RESUME_REQUIRED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','NAVIGATION_STALLED','SESSION_MISMATCH','EXTERNAL_AUTH_OR_REDIRECT','RUN_IN_PROGRESS','HISTORY_UNAVAILABLE','ATS_PREVIEW_DISABLED']);
+const knownBlocked=new Set(['QUESTION_UNRESOLVED','FORM_NOT_READY','TARGET_VACANCY_MISMATCH','JOB_EXPIRED','APPLY_BUTTON_NOT_FOUND','ACCESS_DENIED','FORM_ERROR','FAILED','RESUME_UPLOAD_FAILED','ALREADY_APPLIED','FILLED_BY_FALLBACK','FILLED_BY_GOOGLE_FORM','TIMEOUT','STALE_VERIFICATION','JOB_REVERIFICATION_FAILED','ATS_SCOPE_UNRESOLVED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','RESUME_REQUIRED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','NAVIGATION_STALLED','SESSION_MISMATCH','EXTERNAL_AUTH_OR_REDIRECT','RUN_IN_PROGRESS','HISTORY_UNAVAILABLE','ATS_PREVIEW_DISABLED','RESUME_TAILORING_REQUIRED']);
 // Canonical Ashby vacancy identity; other providers remain fenced until reviewed.
 function ashbyPostingId(url){
  try{const u=new URL(url);if(u.protocol!=='https:'||u.hostname!=='jobs.ashbyhq.com'||u.username||u.password||u.port)return null;
@@ -152,13 +152,15 @@ export async function handle({request,env},role){
   return json(r||{error:'checkpoint resume unavailable'},r?200:409);
  }
  if(role==='worker'&&b.action==='claim'){
-  if(b.origin!==undefined&&b.origin!=='continuous')return json({error:'invalid claim origin'},400);
-  const originFence=b.origin==='continuous'?" AND t.origin='continuous' ":'';
+  if(b.origin!==undefined&&!['continuous','manual'].includes(b.origin))return json({error:'invalid claim origin'},400);
+  if(b.origin==='manual'&&(env.EVENT_OWNER_URL_BATCH_ENABLED!=='1'||typeof b.task_id!=='string'||!/^[a-f0-9-]{36}$/.test(b.task_id)))return json({error:'invalid owner batch claim'},400);
+  if(b.origin!=='manual'&&b.task_id!==undefined)return json({error:'unexpected task scope'},400);
+  const originFence=b.origin==='manual'?" AND t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1 AND t.task_id=? AND EXISTS(SELECT 1 FROM event_continuous_dispatch d WHERE d.scope='manual' AND d.task_id=t.task_id AND d.state='invoking') ":b.origin==='continuous'?" AND t.origin='continuous' ":" AND COALESCE(json_extract(t.payload,'$.source'),'')<>'owner_url' ";
   if(!text(b.worker,128))return json({error:'invalid worker'},400);
   const t=now(),lease=crypto.randomUUID();
   // Expired workers are never automatically retried, even in preview.
   await stmt("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='LEASE_EXPIRED',updated_at=? WHERE state='CLAIMED' AND lease_until<=?",t,t).run();
-  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t).first();return json({task:r||null});
+  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t,...(b.origin==='manual'?[b.task_id]:[])).first();return json({task:r||null});
  }
  if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify','pause_human','begin_human_resume'].includes(b.action)){
   const id=String(b.task_id||''),lease=String(b.lease||''),t=now();
@@ -177,19 +179,25 @@ export async function handle({request,env},role){
   if(b.action==='reverify'){
    const stamp=Date.parse(b.verified_at)/1000;
    if(!Number.isFinite(stamp)||stamp<t-60||stamp>t+5)return json({error:'invalid fresh verification'},400);
-   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND origin='continuous' AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,t).first();return json(r||{error:'verification not authorized'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND (origin='continuous' OR (origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND ?=1)) AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t).first();return json(r||{error:'verification not authorized'},r?200:409);
   }
   if(b.action==='begin'){
    // Commit before spawning the browser CLI. Lost begin acknowledgement is uncertain.
-   const r=await stmt("UPDATE event_application_tasks SET launch_started=1,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 AND stop_requested=0 AND (origin='manual' OR (last_verified_at>=? AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1))) RETURNING launch_started",t,id,lease,t,t-900).first();return json(r||{error:'launch not authorized'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET launch_started=1,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 AND stop_requested=0 AND ((origin='manual' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url') OR (origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND ?=1 AND last_verified_at>=?) OR (origin='continuous' AND last_verified_at>=? AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1))) RETURNING launch_started",t,id,lease,t,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t-900,t-900).first();return json(r||{error:'launch not authorized'},r?200:409);
   }
   if(b.action==='defer_prelaunch'){
    if(!['CDP_UNAVAILABLE','SOURCE_UNAVAILABLE'].includes(b.outcome))return json({error:'not a prelaunch retry reason'},400);
    const r=await stmt(`UPDATE event_application_tasks SET state=CASE WHEN stop_requested=1 THEN 'CANCELLED' WHEN attempt>=3 OR (origin='manual' AND unixepoch(json_extract(payload,'$.verified_at'))+900<=?+120) THEN 'BLOCKED' ELSE 'QUEUED' END,
     retry_after=?+CASE WHEN attempt=1 THEN 30 ELSE 120 END,outcome=?,lease=NULL,lease_until=NULL,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=0 RETURNING state,retry_after`,t,t,b.outcome,t,id,lease,t).first();return json(r||{error:'retry not authorized'},r?200:409);
   }
-  const o=String(b.outcome||'UNKNOWN').slice(0,80);const state=o==='READY_TO_SUBMIT'?'DRY_RUN_READY':actionOutcomes.has(o)?'ACTION_REQUIRED':knownBlocked.has(o)?'BLOCKED':o==='CANCELLED'?'CANCELLED':'UNKNOWN_OUTCOME';
-  const r=await stmt("UPDATE event_application_tasks SET state=?,outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND (launch_started=1 OR ? IN ('CANCELLED','STALE_VERIFICATION','RECOVERY_TAB_LOST','WORKER_ERROR','JOB_REVERIFICATION_FAILED','ALREADY_APPLIED')) RETURNING state",state,o,t,id,lease,t,o).first();return json(r||{error:'lease lost'},r?200:409);
+  let o=String(b.outcome||'UNKNOWN').slice(0,80);
+  // Read the authoritative intent even if policy was disabled after the click.
+  const hasLedger=await stmt("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
+  const intent=hasLedger?await stmt("SELECT state FROM event_submission_intents WHERE task_id=?",id).first():null;
+  if(intent?.state==='CONFIRMED')o='SUBMITTED';
+  else if(intent||o==='SUBMITTED')o='SUBMISSION_UNCERTAIN';
+  const state=o==='SUBMITTED'?'BLOCKED':o==='READY_TO_SUBMIT'?'DRY_RUN_READY':actionOutcomes.has(o)?'ACTION_REQUIRED':knownBlocked.has(o)?'BLOCKED':o==='CANCELLED'?'CANCELLED':'UNKNOWN_OUTCOME';
+  const r=await stmt("UPDATE event_application_tasks SET state=?,outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND (launch_started=1 OR ? IN ('CANCELLED','STALE_VERIFICATION','RECOVERY_TAB_LOST','WORKER_ERROR','JOB_REVERIFICATION_FAILED','ALREADY_APPLIED')) RETURNING state",state,o,t,id,lease,t,o).first();return json(r?{state:r.state,outcome:o}:{error:'lease lost'},r?200:409);
  }
  return json({error:'unsupported action'},400);
 }

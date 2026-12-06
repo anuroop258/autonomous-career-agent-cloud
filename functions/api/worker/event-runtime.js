@@ -119,8 +119,8 @@ export async function onRequestPost({request,env}){
  const provider=body.provider||'railway';if(body.workspace_id!==undefined&&(provider!=='railway'||typeof body.workspace_id!=='string'||! /^[a-f0-9]{32}$/.test(body.workspace_id)))return reply({detail:'Invalid visible workspace'},400);
  if(!['railway','apify'].includes(provider))return reply({detail:'Unsupported bounded provider'},400);
  const scoped=body.dispatch_id!==undefined||body.workflow_run_id!==undefined;
- if(scoped&&(env.EVENT_CONTINUOUS_WAKE_ENABLED!=='1'||provider!=='railway'||body.workspace_id||body.candidate||typeof body.dispatch_id!=='string'||!/^[a-f0-9-]{36}$/.test(body.dispatch_id)||typeof body.workflow_run_id!=='string'||!/^[0-9]{1,24}$/.test(body.workflow_run_id)))return reply({detail:'Invalid continuous dispatch scope'},400);
- if(!scoped&&env.EVENT_CONTINUOUS_WAKE_ENABLED==='1'){
+ if(scoped&&((env.EVENT_CONTINUOUS_WAKE_ENABLED!=='1'&&env.EVENT_OWNER_URL_BATCH_ENABLED!=='1')||provider!=='railway'||body.workspace_id||body.candidate||typeof body.dispatch_id!=='string'||!/^[a-f0-9-]{36}$/.test(body.dispatch_id)||typeof body.workflow_run_id!=='string'||!/^[0-9]{1,24}$/.test(body.workflow_run_id)))return reply({detail:'Invalid continuous dispatch scope'},400);
+ if(!scoped&&(env.EVENT_CONTINUOUS_WAKE_ENABLED==='1'||env.EVENT_OWNER_URL_BATCH_ENABLED==='1')){
   const pending=await env.DB.prepare("SELECT dispatch_id FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') LIMIT 1").first();
   if(pending)return reply({detail:'Continuous dispatch is active or requires reconciliation'},409);
  }
@@ -169,11 +169,22 @@ export async function onRequestPost({request,env}){
  if(!history)history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
+  let reservation=null;
   if(scoped){
-   const reservation=await env.DB.prepare("UPDATE event_continuous_dispatch SET state='invoking',updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state='running' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1) AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0) RETURNING dispatch_id").bind(Math.floor(Date.now()/1000),body.dispatch_id,body.workflow_run_id).first();
-   if(!reservation)return reply({detail:'Continuous dispatch unavailable'},409);
+   reservation=await env.DB.prepare("UPDATE event_continuous_dispatch SET state='invoking',updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state='running' AND ((scope='continuous' AND ?=1 AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1) AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0)) OR (scope='manual' AND ?=1 AND EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id=event_continuous_dispatch.task_id AND origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND state='QUEUED' AND stop_requested=0))) RETURNING dispatch_id,scope,task_id").bind(Math.floor(Date.now()/1000),body.dispatch_id,body.workflow_run_id,env.EVENT_CONTINUOUS_WAKE_ENABLED==='1'?1:0,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0).first();
+   if(!reservation||!['continuous','manual'].includes(reservation.scope))return reply({detail:'Scoped dispatch unavailable'},409);
   }
-  const packet={operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{}),...(scoped?{claim_origin:'continuous'}:{})};
+  const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
+  const intents=ledger?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE state IN ('RESERVED','UNCERTAIN') LIMIT 1").first():null;
+  if(intents)return reply({detail:'Unresolved submission intent; reconcile before launching another job'},409);
+  const policy=ledger&&env.EVENT_AUTO_SUBMIT_ENABLED==='1'&&scoped&&reservation.scope==='continuous'&&provider==='railway'?await env.DB.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first():null;
+  const submissionEnabled=policy?.enabled===1;
+  if(ledger){
+   const receipts=await env.DB.prepare("SELECT json_extract(t.payload,'$.target_url') AS url,'SUBMITTED' AS status FROM event_submission_intents i JOIN event_application_tasks t ON t.task_id=i.task_id WHERE i.state='CONFIRMED' LIMIT 10001").all();
+   if(!receipts.success||history.results.length+receipts.results.length>10000)return reply({detail:'Confirmed application history unavailable'},503);
+   history.results.push(...receipts.results);
+  }
+  const packet={...(submissionEnabled?{submission_enabled:true}:{}),operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{}),...(scoped?{claim_origin:reservation.scope,...(reservation.scope==='manual'?{claim_task_id:reservation.task_id}:{})}:{})};
   const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}
@@ -182,7 +193,9 @@ export async function onRequestPost({request,env}){
   }
   const result=await response.json();
   // Preserve encrypted evidence even for an uncertain engine result; never auto-retry it.
-  const uncertain=result.applications_submitted!==0;
-  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,applications_enabled:false,provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  const receipt=ledger&&submissionEnabled&&result.applications_submitted===1&&result.outcome==='SUBMITTED'&&result.status==='SUBMITTED'&&typeof result.task_id==='string'&&result.private_bundle?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND state='CONFIRMED'").bind(result.task_id).first():null;
+  const submitted=receipt?.state==='CONFIRMED';
+  const uncertain=result.applications_submitted!==0&&!submitted;
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
  }catch{return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);}
 }

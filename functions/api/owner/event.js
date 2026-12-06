@@ -1,4 +1,6 @@
 import {handle} from "../../_lib/event_delivery_preview.js";
+import {queueOwnerUrls,batchEnabled} from "../../_lib/owner_url_batch.js";
+import {wake} from "../../_lib/continuous_dispatch.js";
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const exact=(a,b)=>{if(!a)return false;let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0;};
 function authorize(request,env){
@@ -19,11 +21,13 @@ export async function onRequestGet({request,env}){
   const r=await gateway(request,env);
   if(!r.ok)return reply({available:false,reason:"Event queue unavailable",continuous:null,tasks:[],manual_enabled:false});
   const data=await r.json();
+  const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
+  const policy=ledger?await env.DB.prepare("SELECT enabled,daily_cap FROM event_submission_policy WHERE singleton=1").first():null;
   const tasks=(data.tasks||[]).map(t=>{
    const p=JSON.parse(t.payload);
-   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
+   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
-  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1"});
+  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
  }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
 }
 export async function onRequestPost({request,env}){
@@ -38,6 +42,18 @@ export async function onRequestPost({request,env}){
  if(b.action==="cancel"&&typeof b.task_id==="string"&&b.task_id.length<=100&&Object.keys(b).every(k=>["action","task_id"].includes(k)))return gateway(request,env,b);
  if(b.action==="confirm_human_resume"&&b.verified===true&&b.confirm_no_submission===true&&Object.keys(b).every(k=>["action","task_id","pause_reason","verified","confirm_no_submission"].includes(k)))return gateway(request,env,b);
  if(b.action==="quarantine_uncertain"&&b.worker_terminated===true&&b.confirm_no_retry===true&&Object.keys(b).every(k=>["action","task_id","expected_updated_at","worker_terminated","confirm_no_retry"].includes(k)))return gateway(request,env,b);
+ if(b.action==="enqueue_url_batch"){
+  if(request.headers.get("Origin")!==new URL(request.url).origin)return reply({detail:"Incorrect origin"},403);
+  if(b.confirm_fill_only!==true||Object.keys(b).some(k=>!["action","urls","confirm_fill_only"].includes(k)))return reply({detail:"Explicit URL fill authorization required"},400);
+  try{
+   const queued=await queueOwnerUrls(env,b.urls);
+   if(!queued.ok)return queued;
+   const data=await queued.json();
+   let dispatch=null;
+   if(data.queued>0){try{const result=await wake(env);dispatch=await result.json();}catch{dispatch={status:"wake_unavailable"};}}
+   return reply({...data,dispatch},202);
+  }catch{return reply({detail:"Queue acknowledgement uncertain; inspect existing tasks before retry"},503);}
+ }
  if(b.action==="enqueue_manual"){
   if(env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW!=="1")return reply({detail:"Manual exact-URL preview requires verified worker and shared history"},409);
   if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Native and event workers must not overlap"},409);

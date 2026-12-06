@@ -1,0 +1,79 @@
+name: Read-only production release readiness
+on:
+  push:
+    branches: ['integration/complete-original-engine']
+    paths: ['.github/workflows/production-readiness.yml']
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-read-only-production-readiness
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check existing production endpoints without any writes
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import hashlib, hmac, json, os, urllib.request, urllib.error
+
+          origin = 'https://autonomous-career-agent-cloud.pages.dev'
+          control = os.environ.get('CONTROL_KEY', '')
+          if len(control) < 32:
+              raise SystemExit('Existing production control credential unavailable')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          def read(path, headers=None):
+              request = urllib.request.Request(origin + path, headers={
+                  'User-Agent': 'CareerAgent-ReadOnly-Release-Check/1.0',
+                  **(headers or {})}, method='GET')
+              try:
+                  with opener.open(request, timeout=30) as response:
+                      raw = response.read(1000001)
+                      if len(raw) > 1000000:
+                          return response.status, {}
+                      value = json.loads(raw)
+                      return response.status, value if isinstance(value, dict) else {}
+              except urllib.error.HTTPError as error:
+                  return error.code, {}
+              except Exception:
+                  return 0, {}
+          auth = {'X-API-Key': control}
+          code, value = read('/api/health')
+          print(json.dumps({'check':'dashboard_health','http':code,
+              'schema_ready':value.get('schema_ready') is True}))
+          code, value = read('/api/worker/migration-021', auth)
+          print(json.dumps({'check':'migration_021','http':code,
+              'verified':value.get('verified') is True,
+              'wake_enabled':value.get('wake_enabled') if type(value.get('wake_enabled')) is bool else None}))
+          scoped = hmac.new(control.encode(), b'career-agent:discovery:v1:9698d099-42ed-43c6-b73a-38faf3a0f125', hashlib.sha256).hexdigest()
+          code, value = read('/api/automation/discovery', {'X-Discovery-Key':scoped})
+          continuous = value.get('continuous')
+          continuous = continuous if isinstance(continuous, dict) else {}
+          print(json.dumps({'check':'discovery_controller','http':code,
+              'enabled':continuous.get('enabled') if type(continuous.get('enabled')) is bool else None}))
+          code, value = read('/api/worker/event-runtime?audit=1', auth)
+          groups = value.get('counts')
+          groups = groups if isinstance(groups, list) else []
+          states = {x.get('state') for x in groups if isinstance(x, dict) and isinstance(x.get('n'), int) and x['n'] > 0 and isinstance(x.get('state'), str)}
+          budget = value.get('apify_budget')
+          budget = budget if isinstance(budget, dict) else {}
+          latest = value.get('apify_latest_run')
+          latest = latest if isinstance(latest, dict) else {}
+          allowed = {'SUCCEEDED','FAILED','ABORTED','TIMED-OUT','RUNNING','READY'}
+          print(json.dumps({'check':'execution_ledger','http':code,
+              'audit_ready':value.get('mode') == 'read_only_reconciliation',
+              'queued_tasks_present':'QUEUED' in states,
+              'claimed_tasks_present':'CLAIMED' in states,
+              'uncertain_tasks_present':'UNKNOWN_OUTCOME' in states,
+              'apify_budget_verified':budget.get('available') is True,
+              'apify_can_reserve_one_run':budget.get('can_reserve_one_run') is True,
+              'apify_latest_status':latest.get('status') if latest.get('status') in allowed else None,
+              'apify_pinned_build_configured':value.get('apify_build_configured') is True}))
+          print('Read-only checks finished; no jobs launched, no writes, no deploy.')
+          PY

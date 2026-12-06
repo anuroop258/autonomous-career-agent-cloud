@@ -1,0 +1,76 @@
+// Explicit owner-selected URLs enter the existing task/receipt ledger.
+// Unlike discovery, owner-selected links do not pretend to have matched a job feed.
+import {manualJobIdentity,normalizeManualTarget,matchesQuarantinedPosting} from './manual_job_identity.js';
+const reserved=new Set(['local','localhost','internal','lan','home','onion','invalid','test','example','arpa','localdomain']);
+const hostPattern=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const nativeHosts=['linkedin.com','naukri.com','indeed.com','shine.com','timesjobs.com','glassdoor.com'];
+const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store, private'}});
+const sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,'0')).join('');
+export const batchEnabled=env=>env.EVENT_OWNER_URL_BATCH_ENABLED==='1';
+export function publicUrl(value){
+ if(typeof value!=='string'||!value||value.length>2048||/[^\x21-\x7e]|\\|%(?![\da-fA-F]{2})/.test(value))throw Error('Invalid exact HTTPS vacancy URL');
+ const m=value.match(/^https:\/\/([A-Za-z0-9.-]+)(?::443)?(\/[^?#]*)?(\?[^#]*)?(#.*)?$/);
+ if(!m)throw Error('Public HTTPS hostname required');
+ const host=m[1].toLowerCase();
+ if(!hostPattern.test(host)||reserved.has(host.split('.').at(-1)))throw Error('Public HTTPS hostname required');
+ if((m[2]||'/').split('/').some(s=>/^(?:\.|%2e){1,2}$/i.test(s)))throw Error('Unsafe path');
+ if(nativeHosts.some(h=>host===h||host.endsWith('.'+h)))throw Error('Use the existing native portal control for native job links');
+ // Preserve query and fragment; only canonicalize host and default HTTPS port.
+ return 'https://'+host+(m[2]||'/')+(m[3]||'')+(m[4]||'');
+}
+function identity(url){
+ const n=normalizeManualTarget(url);
+ return n?manualJobIdentity(n):null;
+}
+export function samePosting(a,b){
+ if(typeof a!=='string'||typeof b!=='string')return false;
+ if(a===b)return true;
+ const x=identity(a),y=identity(b);
+ if(x&&y&&(x===y||x.startsWith('ashby:')&&y.startsWith('ashby:')&&x.split(':')[2]===y.split(':')[2]))return true;
+ try{return publicUrl(a)===publicUrl(b);}catch{return false;}
+}
+export function normalizeBatch(values){
+ if(!Array.isArray(values)||values.length<1||values.length>20)throw Error('Provide 1–20 exact URLs in order');
+ const accepted=[],duplicates=[];
+ for(const value of values){
+  const url=publicUrl(value);
+  if(accepted.some(u=>samePosting(u,url)))duplicates.push(url);else accepted.push(url);
+ }
+ return {accepted,duplicates};
+}
+export async function queueOwnerUrls(env,values){
+ if(!batchEnabled(env)||env.EVENT_PREVIEW_ENABLED!=='1'||!env.DB||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Owner URL batch execution not enabled'},409);
+ let input;try{input=normalizeBatch(values);}catch(e){return reply({detail:e.message},400);}
+ const db=env.DB;
+ // A prior attempt is never silently repeated or relabelled eligible.
+ const [history,applications,active]=await Promise.all([
+  db.prepare("SELECT payload,state,outcome FROM event_application_tasks LIMIT 10001").all(),
+  db.prepare("SELECT url,status FROM applications LIMIT 10001").all(),
+  db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first()
+ ]);
+ if(!history.success||!applications.success||history.results.length>10000||applications.results.length>10000||!active)return reply({detail:'Authoritative application history unavailable'},503);
+ if(active.n)return reply({detail:'Native lane is active'},409);
+ const prior=history.results.map(row=>({...row,payload:JSON.parse(row.payload)}));
+ const results=input.duplicates.map(url=>({url,state:'DUPLICATE_INPUT'}));
+ const now=Math.floor(Date.now()/1000),stamp=new Date(now*1000).toISOString();
+ const batch=crypto.randomUUID(),writes=[],entries=[];
+ for(const [index,url] of input.accepted.entries()){
+  const held=prior.find(row=>samePosting(url,row.payload.job_url)||samePosting(url,row.payload.target_url)||matchesQuarantinedPosting(normalizeManualTarget(url)||url,row.payload));
+  if(held){results.push({url,state:'PREVIOUS_ATTEMPT',previous_state:held.state,outcome:held.outcome});continue;}
+  if(applications.results.some(row=>['APPLIED','SUBMITTED','ALREADY_APPLIED','CONFIRMED','EXTERNAL_SUBMITTED'].includes(String(row.status).trim().toUpperCase())&&samePosting(url,row.url))){results.push({url,state:'ALREADY_APPLIED'});continue;}
+  const key='owner-url:'+await sha(identity(url)||url);
+  const id=crypto.randomUUID();
+  const p={schema_version:1,source:'owner_url',event_id:key,job_key:key,title:'Owner-selected vacancy',company:new URL(url).hostname,job_url:url,target_url:url,profile_platform:'naukri',first_seen_at:stamp,verified_at:stamp,mode:'dry_run',owner_batch_id:batch,owner_batch_index:index,owner_authorized_fill:true};
+  const payload=JSON.stringify(p),hash=await sha(payload);
+  // Race-safe exact key; preserve original URL. Do not replace any existing task.
+  writes.push(db.prepare("INSERT OR IGNORE INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) SELECT ?,?,?,?,'QUEUED',?,?,'manual' WHERE NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE json_extract(payload,'$.job_url')=? OR json_extract(payload,'$.target_url')=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))").bind(id,key,payload,hash,now,now,url,url));
+  writes.push(db.prepare("INSERT OR IGNORE INTO event_application_receipts(source,event_id,job_key,payload_hash) SELECT 'owner_url',?,?,? WHERE EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id=? AND payload_hash=?)").bind(key,key,hash,id,hash));
+  entries.push({url,id});
+ }
+ if(writes.length){
+  const done=await db.batch(writes);
+  if(done.some(x=>!x.success))return reply({detail:'Batch acknowledgement uncertain; inspect queue before retry'},502);
+  for(let i=0;i<entries.length;i++)results.push({url:entries[i].url,task_id:done[i*2].meta?.changes===1?entries[i].id:null,state:done[i*2].meta?.changes===1?'QUEUED':'PREVIOUS_ATTEMPT_OR_BUSY'});
+ }
+ return reply({batch_id:batch,queued:results.filter(x=>x.state==='QUEUED').length,results,applications_enabled:false},202);
+}
