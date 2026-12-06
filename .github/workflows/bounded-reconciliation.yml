@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Read existing task ledger and Apify balance, without running an Actor
+      - name: Read aggregate production dispatch state, without running an Actor
         env:
           CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
         run: |
@@ -35,14 +35,18 @@ jobs:
           import os,json,time,urllib.request,urllib.error
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*a,**k):return None
-          req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?audit=1',headers={'X-API-Key':os.environ['CONTROL_KEY'],'User-Agent':'CareerAgent-reconciliation'})
+          req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?dispatch_audit=1',headers={'X-API-Key':os.environ['CONTROL_KEY'],'User-Agent':'CareerAgent-reconciliation'})
           opener=urllib.request.build_opener(NoRedirect())
           for attempt in range(5):
               try:
                   with opener.open(req,timeout=50) as r:
                       d=json.loads(r.read(200000))
-                  if d.get('mode')=='read_only_reconciliation' and d.get('applications_enabled') is False:
-                      print('RECONCILIATION',json.dumps(d,sort_keys=True))
+                  if d.get('mode')=='read_only_dispatch_audit' and d.get('applications_enabled') is False:
+                      diagnostic=d.get('diagnostic',{})
+                      counts=diagnostic.get('counts',{})
+                      allowed=('enabled','continuous_ready','manual_queued','manual_ready','claimed','expired_claims','unknown_outcomes','native_active','visible_active','dispatch_active','dispatch_blocked','used_24h')
+                      assert all(type(counts.get(k)) is int and counts[k]>=0 for k in allowed)
+                      print('DISPATCH_COUNTS',json.dumps({k:counts[k] for k in allowed},sort_keys=True))
                       break
               except urllib.error.HTTPError as e:
                   if e.code in (401,403):

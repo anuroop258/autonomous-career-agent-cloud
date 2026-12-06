@@ -8,7 +8,7 @@ const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"Li
 type Task={task_id:string;portal:string;status:string;operation:string};
 type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean;retained_browser?:{available:boolean;last_seen:number;expires_at:number;reason:string}|null};
 type BatchResult={url:string;state:string;previous_state?:string;outcome?:string|null};
-type EventState={counts?:Record<string,number>;dispatch?:{schema_ready:boolean;continuous_ready:boolean;manual_ready:boolean;active:null|{state:string};used_24h:number|null;daily_limit:number|null};submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+type EventState={dispatch_diagnostic?:null|{counts:Record<string,number>;reasons:string[]};counts?:Record<string,number>;dispatch?:{schema_ready:boolean;continuous_ready:boolean;manual_ready:boolean;active:null|{state:string};used_24h:number|null;daily_limit:number|null};submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
 export const isLocalWorkspace=loopback;
@@ -84,7 +84,7 @@ export default function OperationalControls({password,tasks,native,portalSession
  const n=(...states:string[])=>counts?states.reduce((sum,s)=>sum+(counts[s]||0),0):"—";
  const current=event?.tasks.find(t=>t.state==="CLAIMED");
  const history=(event?.tasks||[]).filter(t=>filter==="all"||filter==="attention"&&["ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED"].includes(t.state)||filter===t.state);
- const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
+ const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled&&blockers.length?"Execution blocked":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
  const urlQueueReady=event?.available===true&&event.owner_url_batch_enabled===true&&dispatch?.manual_ready===true;
  async function launchExactUrl(submit=false){
   if(opening.current||busy||!url.trim())return;
