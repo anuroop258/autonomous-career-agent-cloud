@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {onRequest} from '../functions/_middleware.js';
-import {onRequestPost,onRequestGet} from '../functions/api/worker/event-runtime.js';
+import {onRequestPost,onRequestGet,requeueReviewedPreview} from '../functions/api/worker/event-runtime.js';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
 const env=()=>({EVENT_PREVIEW_ENABLED:'1',EVENT_OWNER_KEY:'O'.repeat(40),EVENT_WORKER_KEY:'W'.repeat(40),DASHBOARD_API_KEY:'root-control',RAILWAY_RUNNER_URL:'https://fixture.up.railway.app',RAILWAY_RUNNER_API_KEY:'R'.repeat(40),DB:{prepare(){throw Error('not expected')}}});
 test('independent worker key grants only the original event lease route',async()=>{
  const e=env();let calls=0;
@@ -70,4 +72,46 @@ test('selection preflight reads existing event identities without provider execu
  e.DB={prepare(sql){assert.match(sql,/^SELECT /);return {first:async()=>sql.includes('SUM(')?{queued:0,claimed:0}:{n:0},all:async()=>({success:true,results:prior})}}};
  const result=await onRequestGet({env:e,request:new Request('https://site.example/api/worker/event-runtime?selection=1')});
  assert.equal(result.status,200);assert.deepEqual((await result.json()).selection_exclusions,prior);assert.equal(calls,1);
+});
+
+function reviewFixture(){
+ const db=new DatabaseSync(':memory:');
+ for(const m of ['014_event_delivery_preview','015_event_recovery','016_event_checkpoint_resume','017_event_automation_control','018_event_reverification_health','020_submission_intents','021_continuous_dispatch','022_owner_url_dispatch_scope','023_submission_execution_fence'])db.exec(readFileSync(new URL('../migrations/'+m+'.sql',import.meta.url),'utf8'));
+ db.exec("CREATE TABLE tasks(status TEXT);CREATE TABLE visible_fill_targets(workspace_id TEXT PRIMARY KEY,job_url TEXT NOT NULL)");
+ const url='https://jobs.ashbyhq.com/example/4eccaf98-ba19-42ea-b040-e0976d4dadfe';
+ const now=new Date().toISOString();
+ const candidate={schema_version:1,source:'official',event_id:'e',job_key:'job-1',title:'Engineer',company:'Fixture',job_url:url,target_url:url+'/application',profile_platform:'naukri',first_seen_at:now,verified_at:now,eligible:true,verified:true};
+ const old={...candidate,mode:'dry_run'};
+ db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,attempt,launch_started,outcome,lease) VALUES('original',?,?,?,'ACTION_REQUIRED',1,1,'manual',1,1,'ATS_REVIEW_READY','old-lease')").run(candidate.job_key,JSON.stringify(old),'old-hash');
+ const workspace='a'.repeat(32);
+ db.prepare("INSERT INTO visible_fill_requests VALUES(?,'executing',1)").run(workspace);
+ db.prepare("INSERT INTO visible_fill_targets VALUES(?,?)").run(workspace,url);
+ const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null});
+ const e={...env(),EVENT_APPROVED_HOSTS:'jobs.ashbyhq.com',DB:{prepare:sql=>wrap(sql)}};
+ const previous=()=>db.prepare("SELECT * FROM event_application_tasks WHERE task_id='original'").get();
+ const run=(options={})=>requeueReviewedPreview(e,options.previous||previous(),options.candidate||candidate,options.workspace===undefined?workspace:options.workspace,options.target===undefined?url:options.target,options.history||{success:true,results:[]});
+ return {db,candidate,url,workspace,previous,run};
+}
+test('explicit exact fill-only preview reuses completed review in the same ledger row',async()=>{
+ const f=reviewFixture();
+ assert.equal(await f.run(),true);
+ const row=f.previous();
+ assert.equal(row.state,'QUEUED');assert.equal(row.task_id,'original');assert.equal(row.attempt,1);assert.equal(row.lease,null);
+ assert.equal(JSON.parse(row.payload).mode,'dry_run');
+ assert.equal(JSON.parse(row.payload).owner_authorized_submit,undefined);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM event_application_tasks').get().n,1);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_attempt_history WHERE task_id='original'").get().n,1);
+ assert.equal(await f.run(),false);
+});
+test('review retry refuses unrelated, expired, unsafe, non-explicit or already applied tasks',async()=>{
+ for(const outcome of ['SUBMISSION_UNCERTAIN','CAPTCHA_REQUIRED','ATS_REVIEW_REQUIRED','ALREADY_APPLIED']){
+  const f=reviewFixture();f.db.prepare("UPDATE event_application_tasks SET outcome=? WHERE task_id='original'").run(outcome);assert.equal(await f.run(),false);
+ }
+ const f=reviewFixture();
+ assert.equal(await f.run({workspace:null}),false);
+ assert.equal(await f.run({target:'https://jobs.ashbyhq.com/other/4eccaf98-ba19-42ea-b040-e0976d4dadfe'}),false);
+ assert.equal(await f.run({history:{success:true,results:[{url:f.url,status:'APPLIED'}]}}),false);
+ f.db.exec("UPDATE visible_fill_requests SET status='completed'");assert.equal(await f.run(),false);
+ const g=reviewFixture();g.db.exec("INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES('original','job-1','ashby:example:1',1,'old-lease','permit',1,'RESERVED',1)");assert.equal(await g.run(),false);
+ const h=reviewFixture();h.db.exec("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES('other','other','{}','hash','QUEUED',1,1,'continuous')");assert.equal(await h.run(),false);
 });
