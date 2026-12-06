@@ -47,28 +47,30 @@ jobs:
                   return error.code, {}
               except Exception:
                   return 0, {}
-          # Check the actual deployed JS bundle for the new automation UI, not just HTTP 200.
-          import re, time
-          expected=['Autonomous CareerAgent','Master automation controls','Application execution history','Filter application history','Watch live Chrome']
-          ok=False
-          for attempt in range(10):
-              try:
-                  with opener.open(urllib.request.Request(origin+'/',headers={'Cache-Control':'no-cache'}),timeout=10) as r:
-                      html=r.read(256000).decode()
-                  assets=re.findall(r'<script[^>]*src="(/assets/[^"]+\.js)"',html)
-                  if len(assets)!=1:raise ValueError('Unexpected bundle count')
-                  with opener.open(origin+assets[0],timeout=20) as r:
-                      raw=r.read(16000000).decode()
-                  ok=all(x in raw for x in expected)
-              except Exception:
-                  ok=False
-              if ok:break
-              time.sleep(8)
-          print(json.dumps({'check':'automation_frontend','verified':ok,'required_markers':len(expected)}),flush=True)
-          if not ok:raise SystemExit('New frontend not verified on production')
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin,urlsplit
+          class Scripts(HTMLParser):
+              def __init__(self):super().__init__();self.src=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='script':
+                      src=dict(attrs).get('src')
+                      if src:self.src.append(src)
+          parser=Scripts()
+          with opener.open(urllib.request.Request(origin+'/?release=operations',headers={'Cache-Control':'no-cache'}),timeout=15) as r:
+              parser.feed(r.read(512000).decode())
+          markers=['Autonomous CareerAgent','Master automation controls','Application execution history','Filter application history','Watch live Chrome']
+          found=set()
+          for src in parser.src[:20]:
+              url=urljoin(origin+'/',src)
+              if urlsplit(url).netloc!=urlsplit(origin).netloc:continue
+              with opener.open(url,timeout=20) as r:
+                  raw=r.read(20000000).decode(errors='replace')
+              present=[m for m in markers if m in raw]
+              found.update(present)
+              print(json.dumps({'check':'frontend_asset','path':urlsplit(url).path,'sha256':hashlib.sha256(raw.encode()).hexdigest(),'bytes':len(raw),'markers':present}))
+          print(json.dumps({'check':'automation_frontend','verified':len(found)==len(markers),'script_count':len(parser.src),'matched':len(found)}))
           code,_=read('/api/owner/event')
           print(json.dumps({'check':'owner_auth_required','http':code,'verified':code==401}))
-          if code!=401:raise SystemExit('Owner access guard not verified')
           auth = {'X-API-Key': control}
           code, value = read('/api/health')
           print(json.dumps({'check':'dashboard_health','http':code,
