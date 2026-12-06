@@ -1,0 +1,76 @@
+name: CareerAgent Submit Only
+run-name: Submit only ${{ inputs.task_id || 'contract checks' }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Verify only is read-only; submit authorizes the exact retained review
+        required: true
+        type: choice
+        default: verify_only
+        options: [verify_only, submit]
+      task_id:
+        description: Existing review-ready application task UUID
+        required: true
+        type: string
+      expected_url:
+        description: Exact original ATS application URL shown for this task
+        required: true
+        type: string
+      confirm_submit:
+        description: Choose YES only to authorize submission of this exact application
+        required: true
+        default: 'NO'
+        type: choice
+        options: ['NO', 'YES']
+      confirm_no_submission:
+        description: I verified this application has not already been submitted
+        required: true
+        default: false
+        type: boolean
+  pull_request:
+    paths: ['.github/workflows/submit-only.yml', 'tools/submit_only.py', 'tests/test_submit_only.py', 'SUBMIT_ONLY.md']
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -p test_submit_only.py -v
+  submit-only:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'anuroop258'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    permissions:
+      contents: read
+      actions: read
+    # Separate from career-agent-cloud-browser: the existing child workflow owns
+    # that group. Holding it here would deadlock the delegated execution.
+    concurrency:
+      group: career-agent-submit-only-request
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify or authorize the existing retained review and await confirmed result
+        env:
+          AUTOMATION_PASSWORD: ${{ secrets.AUTOMATION_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          TASK_ID: ${{ inputs.task_id }}
+          EXPECTED_URL: ${{ inputs.expected_url }}
+          CONFIRM_SUBMIT: ${{ inputs.confirm_submit }}
+          CONFIRM_NO_SUBMISSION: ${{ inputs.confirm_no_submission }}
+        run: python tools/submit_only.py --operation "$OPERATION" --task-id "$TASK_ID" --expected-url "$EXPECTED_URL"
