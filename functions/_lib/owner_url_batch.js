@@ -50,7 +50,7 @@ export async function queueOwnerUrls(env,values,submit=false){
  }
  // A prior attempt is never silently repeated or relabelled eligible.
  const [history,applications,active]=await Promise.all([
-  db.prepare("SELECT payload,state,outcome FROM event_application_tasks LIMIT 10001").all(),
+  db.prepare("SELECT task_id,payload,payload_hash,state,outcome,launch_started,attempt,lease_until,stop_requested,origin FROM event_application_tasks LIMIT 10001").all(),
   db.prepare("SELECT url,status FROM applications LIMIT 10001").all(),
   db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first()
  ]);
@@ -62,8 +62,22 @@ export async function queueOwnerUrls(env,values,submit=false){
  const batch=crypto.randomUUID(),writes=[],entries=[];
  for(const [index,url] of input.accepted.entries()){
   const held=prior.find(row=>samePosting(url,row.payload.job_url)||samePosting(url,row.payload.target_url)||matchesQuarantinedPosting(normalizeManualTarget(url)||url,row.payload));
-  if(held){results.push({url,state:'PREVIOUS_ATTEMPT',previous_state:held.state,outcome:held.outcome});continue;}
   if(applications.results.some(row=>['APPLIED','SUBMITTED','ALREADY_APPLIED','CONFIRMED','EXTERNAL_SUBMITTED'].includes(String(row.status).trim().toUpperCase())&&samePosting(url,row.url))){results.push({url,state:'ALREADY_APPLIED'});continue;}
+  if(held){
+   // A repeated explicit owner request may recover a proven never-launched
+   // verification failure, not a failed/uncertain submission or a lost browser.
+   const eligible=held.state==='BLOCKED'&&held.outcome==='JOB_REVERIFICATION_FAILED'&&held.launch_started===0&&held.attempt<3&&held.stop_requested===0&&held.origin==='manual'&&held.payload.source==='owner_url'&&held.payload.owner_authorized_fill===true&&Number.isInteger(held.lease_until)&&held.lease_until<=now&&held.payload.target_url===url;
+   if(!eligible){results.push({url,state:'PREVIOUS_ATTEMPT',previous_state:held.state,outcome:held.outcome});continue;}
+   const p={...held.payload,verified_at:stamp,owner_batch_id:batch,owner_batch_index:index,owner_authorized_submit:submit};
+   const payload=JSON.stringify(p),hash=await sha(payload);
+   const result=await db.prepare(`UPDATE event_application_tasks SET state='QUEUED',outcome=NULL,payload=?,payload_hash=?,lease=NULL,lease_until=NULL,retry_after=0,last_verified_at=NULL,resume_lease=NULL,resume_url=NULL,updated_at=?
+    WHERE task_id=? AND payload_hash=? AND state='BLOCKED' AND outcome='JOB_REVERIFICATION_FAILED' AND launch_started=0 AND attempt<3 AND stop_requested=0 AND origin='manual' AND lease_until<=? AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1
+    AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE task_id=event_application_tasks.task_id)
+    AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE task_id=event_application_tasks.task_id AND state IN ('dispatching','accepted','running','invoking','blocked'))
+    AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+    RETURNING task_id`).bind(payload,hash,now,held.task_id,held.payload_hash,now).first();
+   results.push(result?{url,state:'QUEUED',task_id:result.task_id,recovered_prelaunch:true}:{url,state:'PREVIOUS_ATTEMPT',previous_state:held.state,outcome:held.outcome});continue;
+  }
   const key='owner-url:'+await sha(identity(url)||url);
   const id=crypto.randomUUID();
   const p={schema_version:1,source:'owner_url',event_id:key,job_key:key,title:'Owner-selected vacancy',company:new URL(url).hostname,job_url:url,target_url:url,profile_platform:'naukri',first_seen_at:stamp,verified_at:stamp,mode:'dry_run',owner_batch_id:batch,owner_batch_index:index,owner_authorized_fill:true,...(submit?{owner_authorized_submit:true}:{})};
