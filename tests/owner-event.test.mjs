@@ -165,3 +165,38 @@ test("review-ready retained browser status remains bound to current task outcome
  assert.deepEqual(await readRetainedHealth(db),{});
  assert.equal((await call("READY_TO_SUBMIT")).status,409);
 });
+
+function reviewFixture(state='ACTION_REQUIRED',outcome='ATS_REVIEW_READY'){
+ const f=fixture();
+ for(const file of ['020_submission_intents','021_continuous_dispatch','022_owner_url_dispatch_scope','023_submission_execution_fence'])f.db.exec(readFileSync(new URL('../migrations/'+file+'.sql',import.meta.url),'utf8'));
+ f.db.exec('CREATE TABLE tasks(status TEXT)');
+ Object.assign(f.env,{EVENT_OWNER_URL_BATCH_ENABLED:'1',EVENT_AUTO_SUBMIT_ENABLED:'1',GH_REPO_OWNER:'anuroop258',GH_REPO_NAME:'autonomous-career-agent-cloud',GH_DISPATCH_TOKEN:'fixture',CONTINUOUS_DAILY_RUN_CAP:'5',RAILWAY_RUNNER_API_KEY:'r'.repeat(40),RAILWAY_RUNNER_URL:'https://autonomous-career-agent-private-data-production.up.railway.app'});
+ f.db.exec('UPDATE event_submission_policy SET enabled=1,daily_cap=5');
+ f.id='12345678-1234-1234-1234-123456789abc';f.url='https://jobs.ashbyhq.com/fixture/3763c791-a387-4078-9ca4-00cbfbf9b1a6/application';
+ f.db.prepare('INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,outcome,created_at,updated_at,origin,attempt,lease,launch_started) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(f.id,'fixture',JSON.stringify({target_url:f.url,job_url:f.url,mode:'dry_run'}),'hash',state,outcome,1,1,'continuous',1,'original-lease',1);
+ f.body={action:'resume_parked',task_id:f.id,confirm_no_submission:true,confirm_submit:true};return f;
+}
+test('owner consent reclaims the same review task without creating a submission permit',async()=>{
+ const original=global.fetch;
+ try{for(const [state,outcome] of [['ACTION_REQUIRED','ATS_REVIEW_READY'],['DRY_RUN_READY','READY_TO_SUBMIT']]){
+  const f=reviewFixture(state,outcome);global.fetch=async(url)=>String(url).endsWith('/workspace/parked-status')?Response.json({task_id:f.id,resume_url:f.url}):new Response(null,{status:204});
+  assert.equal((await f.call({...f.body,confirm_no_submission:false})).status,400);
+  assert.equal((await f.call(f.body)).status,202);
+  const row=f.db.prepare('SELECT * FROM event_application_tasks WHERE task_id=?').get(f.id);
+  assert.equal(row.state,'QUEUED');assert.equal(row.resume_lease,'original-lease');assert.equal(row.lease,null);assert.equal(row.launch_started,0);assert.equal(JSON.parse(row.payload).owner_authorized_submit,true);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM event_submission_intents').get().n,0);
+  assert.equal((await f.call(f.body)).status,409);
+ }}finally{global.fetch=original}
+});
+test('review continuation refuses lost or changed tabs and prior intents',async()=>{
+ const original=global.fetch;
+ try{for(const kind of ['lost','different','intent','stopped','attempts','uncertain']){
+  const f=reviewFixture();
+  if(kind==='intent')f.db.prepare('INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(f.id,'fixture','identity',1,'original-lease','permit',1,'UNCERTAIN',1);
+  if(kind==='stopped')f.db.exec('UPDATE event_application_tasks SET stop_requested=1');
+  if(kind==='attempts')f.db.exec('UPDATE event_application_tasks SET attempt=3');
+  if(kind==='uncertain')f.db.exec("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='UNKNOWN'");
+  global.fetch=async()=>kind==='lost'?Response.json({},{status:409}):Response.json({task_id:f.id,resume_url:kind==='different'?f.url.replace('3763c791','4763c791'):f.url});
+  assert.equal((await f.call(f.body)).status,409,kind);assert.notEqual(f.db.prepare('SELECT state FROM event_application_tasks').get().state,'QUEUED');
+ }}finally{global.fetch=original}
+});
