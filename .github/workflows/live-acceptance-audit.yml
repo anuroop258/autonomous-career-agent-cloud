@@ -1,0 +1,41 @@
+name: Live acceptance audit (read only)
+on:
+  push:
+    branches: ['audit/live-acceptance-220b599']
+    paths: ['.github/workflows/live-acceptance-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify existing authenticated queue and exact prelaunch task
+        env:
+          OWNER: ${{ secrets.AUTOMATION_PASSWORD }}
+          CONTROL: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          op=urllib.request.build_opener(NoRedirect())
+          origin='https://autonomous-career-agent-cloud.pages.dev'
+          def get(path,headers):
+              try:
+                  with op.open(urllib.request.Request(origin+path,headers={'User-Agent':'CareerAgent-acceptance-audit/1',**headers}),timeout=20) as r:
+                      return r.status,json.loads(r.read(1000000))
+              except urllib.error.HTTPError as e:return e.code,{}
+              except Exception as e:return 0,{'error_type':type(e).__name__}
+          code,d=get('/api/owner/event',{'X-Automation-Password':os.environ.get('OWNER','')})
+          print('OWNER_READ',json.dumps({'http':code,'available':d.get('available'),'policy':d.get('submission'),'dispatch':d.get('dispatch'),'diagnostic':d.get('dispatch_diagnostic'),'counts':d.get('counts')}))
+          id='511f2e00-55f0-4cdd-b2b7-17fbb26f5f0a'
+          for row in d.get('tasks',[]):
+              if row.get('task_id')==id:
+                  print('EXACT_TASK',json.dumps({k:row.get(k) for k in ('task_id','target_url','state','outcome','stop_requested','draft_available','retained_browser')}))
+          code,d=get('/api/worker/event-runtime?audit=1',{'X-API-Key':os.environ.get('CONTROL','')})
+          print('CONTROL_READ',json.dumps({'http':code,'mode':d.get('mode')}))
+          for row in d.get('tasks',[]):
+              if row.get('task_id')==id:
+                  print('TASK_AUDIT',json.dumps({k:row.get(k) for k in ('task_id','state','outcome','launch_started','attempt','lease_until','origin','source','target_url')}))
+          PY
