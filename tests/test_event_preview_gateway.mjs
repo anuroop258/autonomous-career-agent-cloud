@@ -135,3 +135,26 @@ test('parked official task can reverify only after exact owner-authorized contin
 });
 
 test('verified active listing is explicitly labeled, with at most one outstanding vacancy',async()=>{const f=fixture();await f.call('owner',{action:'set_continuous',enabled:true});const a=await f.call('owner',{action:'enqueue',origin:'continuous',job:{...f.job,freshness_basis:'active_listing'}});assert.equal(a.status,202);const b=await f.call('owner',{action:'enqueue',origin:'continuous',job:{...f.job,event_id:'e2',job_key:'official:board:2',job_url:f.job.job_url+'2',target_url:f.job.target_url+'2',freshness_basis:'active_listing'}});assert.equal(b.status,409);const rows=(await f.call('owner')).body.tasks;assert.equal(rows.length,1);assert.equal(JSON.parse(rows[0].payload).freshness_basis,'active_listing');assert.equal((await f.call('owner')).body.continuous.active_listing_supported,true);});
+
+// Configuration errors are a prelaunch block, never an unknown submission or retry.
+test('checkpoint configuration failure blocks before begin without resetting history',async()=>{
+ const f=fixture();await f.call('owner',{action:'enqueue',job:f.job});
+ const c=(await f.call('worker',{action:'claim',worker:'fixture'})).body.task;
+ const result=await f.call('worker',{action:'finish',task_id:c.task_id,lease:c.lease,outcome:'CHECKPOINT_CONFIGURATION_ERROR'});
+ assert.equal(result.status,200);assert.equal(result.body.state,'BLOCKED');
+ const row=f.db.prepare('SELECT * FROM event_application_tasks WHERE task_id=?').get(c.task_id);
+ assert.equal(row.launch_started,0);assert.equal(row.attempt,1);
+ assert.equal((await f.call('worker',{action:'claim',worker:'fixture'})).body.task,null);
+});
+test('configuration classification cannot override a reserved or confirmed submission intent',async()=>{
+ for(const state of ['RESERVED','CONFIRMED']){
+  const f=fixture();f.db.exec("CREATE TABLE event_submission_intents(task_id TEXT,state TEXT)");
+  await f.call('owner',{action:'enqueue',job:f.job});
+  const c=(await f.call('worker',{action:'claim',worker:'fixture'})).body.task;
+  await f.call('worker',{action:'begin',task_id:c.task_id,lease:c.lease});
+  f.db.prepare('INSERT INTO event_submission_intents VALUES (?,?)').run(c.task_id,state);
+  const r=await f.call('worker',{action:'finish',task_id:c.task_id,lease:c.lease,outcome:'CHECKPOINT_CONFIGURATION_ERROR'});
+  assert.equal(r.body.outcome,state==='CONFIRMED'?'SUBMITTED':'SUBMISSION_UNCERTAIN');
+  assert.equal(r.body.state,state==='CONFIRMED'?'BLOCKED':'UNKNOWN_OUTCOME');
+ }
+});
