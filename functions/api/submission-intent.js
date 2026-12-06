@@ -12,7 +12,7 @@ export async function onRequestPost({request,env}){
   if(b.action==='set_policy'){
    if(!equal(env.AUTOMATION_PASSWORD,request.headers.get('X-Automation-Password')||''))return reply({detail:'Unauthorized'},401);
    if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({detail:'Incorrect origin'},403);
-   if(typeof b.enabled!=='boolean'||!Number.isInteger(b.daily_cap)||b.daily_cap<1||b.daily_cap>5||b.confirm!==true)return reply({detail:'Explicit owner authorization and bounded cap required'},400);
+   if(typeof b.enabled!=='boolean'||!Number.isInteger(b.daily_cap)||b.daily_cap<1||b.daily_cap>100||b.confirm!==true)return reply({detail:'Explicit owner authorization and bounded cap required'},400);
    if(b.enabled&&(env.EVENT_AUTO_SUBMIT_ENABLED!=='1'||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1'))return reply({detail:'Submission implementation not enabled or other lane enabled'},409);
    await db.prepare('UPDATE event_submission_policy SET enabled=?,daily_cap=?,updated_at=? WHERE singleton=1').bind(Number(b.enabled),b.daily_cap,t).run();
    return reply({enabled:b.enabled,daily_cap:b.daily_cap});
@@ -35,9 +35,9 @@ export async function onRequestPost({request,env}){
     WHERE t.task_id=? AND t.lease=? AND t.attempt=? AND t.state='CLAIMED' AND t.lease_until>? AND t.stop_requested=0 AND t.launch_started=1
       AND (t.outcome IS NULL OR t.outcome='HUMAN_RESUMING') AND p.singleton=1 AND p.enabled=1
       AND t.last_verified_at>=? AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND json_extract(t.payload,'$.owner_authorized_submit')=1))
-      AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME')
+      AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0)
       AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
-      AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE state IN ('RESERVED','UNCERTAIN'))
+      AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE state='RESERVED')
       AND (SELECT COUNT(*) FROM event_submission_intents WHERE created_at>?)<p.daily_cap
     ON CONFLICT DO NOTHING RETURNING permit`).bind(identity,permit,t,t,b.task_id,b.lease,task.attempt,t,t-900,t-86400).first();
    // Never return an existing permit: a lost acknowledgement must not cause a click.
@@ -56,7 +56,7 @@ export async function onRequestPost({request,env}){
       AND t.last_verified_at>=? AND (t.outcome IS NULL OR t.outcome='HUMAN_RESUMING')
       AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND json_extract(t.payload,'$.owner_authorized_submit')=1)))
     AND EXISTS(SELECT 1 FROM event_submission_policy WHERE singleton=1 AND enabled=1)
-    AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME')
+    AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0)
     AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
     RETURNING armed_at`).bind(t,t,b.task_id,b.lease,b.permit,t,t-900).first();
    return armed?reply({authorized:true}):reply({detail:'Permit not armed; no click'},409);

@@ -57,16 +57,17 @@ export async function onRequestPost({request,env}){
   const db=env.DB,t=Math.floor(Date.now()/1000);
   try{
    if(b.action==="start_master"){
-    if(b.confirm_submit!==true||!Number.isInteger(b.daily_cap)||b.daily_cap<1||b.daily_cap>5||Object.keys(b).some(k=>!["action","confirm_submit","daily_cap"].includes(k)))return reply({detail:"Explicit submission authorization and daily limit required"},400);
+    await reconcileCompletedDispatch(env);
+    if(b.confirm_submit!==true||!Number.isInteger(b.daily_cap)||b.daily_cap<1||b.daily_cap>100||Object.keys(b).some(k=>!["action","confirm_submit","daily_cap"].includes(k)))return reply({detail:"Explicit submission authorization and daily limit required"},400);
     if(!dispatchConfigured(env)||env.EVENT_AUTO_SUBMIT_ENABLED!=="1"||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Production discovery dispatch and submission must be configured"},409);
     const [policy,control,active,unsafe]=await Promise.all([
      db.prepare("SELECT singleton FROM event_submission_policy WHERE singleton=1").first(),
      db.prepare("SELECT singleton FROM event_automation_control WHERE singleton=1").first(),
      db.prepare(activeDispatchSql).first(),
-     db.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first()
+     db.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0").first()
     ]);
     if(!policy||!control||!unsafe)return reply({detail:"Execution ledger unavailable"},503);
-    if(active?.state==="blocked"||unsafe.n)return reply({detail:"Existing execution requires reconciliation"},409);
+    if(active?.state==="blocked"||unsafe.n)return reply({detail:"The previous worker is being verified; completed applications are isolated automatically"},409);
     await db.batch([
      db.prepare("UPDATE event_submission_policy SET enabled=1,daily_cap=?,updated_at=? WHERE singleton=1").bind(b.daily_cap,t),
      db.prepare("UPDATE event_automation_control SET enabled=1,updated_at=? WHERE singleton=1").bind(t)

@@ -14,7 +14,7 @@ export const activeDispatchSql="SELECT dispatch_id,state FROM event_continuous_d
 export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at)
  SELECT ?,'dispatching',?,? WHERE EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)
  AND EXISTS(SELECT 1 FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0 AND retry_after<=?)
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED'))
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state='CLAIMED' OR (state='UNKNOWN_OUTCOME' AND stop_requested=0)) OR (origin='manual' AND state='QUEUED'))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
@@ -23,7 +23,7 @@ export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state
 export const manualReserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,scope,task_id)
  SELECT ?,'dispatching',?,?,'manual',t.task_id FROM event_application_tasks t
  WHERE t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=?
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url' AND COALESCE(json_extract(payload,'$.parked_resume'),0)<>1))
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state='CLAIMED' OR (state='UNKNOWN_OUTCOME' AND stop_requested=0)) OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url' AND COALESCE(json_extract(payload,'$.parked_resume'),0)<>1))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
@@ -55,6 +55,7 @@ export async function dispatchDiagnostics(env,t=now()){
  (SELECT COUNT(*) FROM event_application_tasks WHERE state='CLAIMED') AS claimed,
  (SELECT COUNT(*) FROM event_application_tasks WHERE state='CLAIMED' AND lease_until<=?) AS expired_claims,
  (SELECT COUNT(*) FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME') AS unknown_outcomes,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0) AS unisolated_outcomes,
  (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','stopping')) AS native_active,
  (SELECT COUNT(*) FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing')) AS visible_active,
  (SELECT COUNT(*) FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked')) AS dispatch_active,
@@ -62,12 +63,12 @@ export async function dispatchDiagnostics(env,t=now()){
  (SELECT COUNT(*) FROM event_continuous_dispatch WHERE created_at>?) AS used_24h`).bind(t,t,t,t-86400).first();
  if(!row||!Object.values(row).every(v=>Number.isSafeInteger(v)&&v>=0))return null;
  const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1'),reasons=[];
- if(row.unknown_outcomes)reasons.push('UNKNOWN_APPLICATION_OUTCOME');
+ if((row.unisolated_outcomes??row.unknown_outcomes)>0)reasons.push('UNKNOWN_APPLICATION_OUTCOME');
  if(row.expired_claims)reasons.push('EXPIRED_APPLICATION_LEASE');
  if(row.claimed>row.expired_claims)reasons.push('APPLICATION_CLAIMED');
  if(row.native_active)reasons.push('NATIVE_EXECUTION_ACTIVE');
  if(row.visible_active)reasons.push('VISIBLE_EXECUTION_ACTIVE');
- if(row.dispatch_blocked)reasons.push('DISPATCH_RECONCILIATION_REQUIRED');
+ if(row.dispatch_blocked)reasons.push('PREVIOUS_WORKER_FINISHING');
  else if(row.dispatch_active)reasons.push('DISPATCH_ACTIVE');
  if(row.used_24h>=cap)reasons.push('DAILY_DISPATCH_LIMIT_REACHED');
  if(row.manual_queued>row.manual_ready)reasons.push('MANUAL_QUEUE_NOT_READY');

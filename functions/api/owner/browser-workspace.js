@@ -26,12 +26,12 @@ export async function onRequestPost({request,env}){
   const [control,legacy,event]=await Promise.all([
    env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),
    env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first(),
-   env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')").first()
+   env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE (state IN ('QUEUED','CLAIMED') OR (state='UNKNOWN_OUTCOME' AND stop_requested=0))").first()
   ]);
   if(!control||!legacy||!event)return reply({detail:'Execution ledger unavailable'},503);
   if(legacy.n||!loginOnly&&(control.enabled||event.n))return reply({detail:'Stop automation and reconcile active tasks before opening a manual browser'},409);
   if(jobUrl){
-   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
+   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE stop_requested=1 AND (state='UNKNOWN_OUTCOME' OR (state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN'))").all();
    if(!history.success||!Array.isArray(history.results))return reply({detail:'Vacancy history unavailable'},503);
    if(history.results.some(x=>matchesQuarantinedPosting(jobUrl,JSON.parse(x.payload))))return reply({detail:'Vacancy quarantined: previous submission outcome uncertain. Reconcile before retrying.'},409);
   }

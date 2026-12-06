@@ -1,3 +1,4 @@
+import {providerIdentity} from './submission_contract.js';
 // Dry-run-only exact vacancy delivery. Retry only a proven pre-launch CDP outage.
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 const ports={naukri:9222,indeed:9222,linkedin:9232};
@@ -37,9 +38,16 @@ function ashbyPostingId(url){
 }
 // Extract the UUID from a previously validated quarantine URL, not caller metadata.
 const qUrl="json_extract(q.payload,'$.target_url')";
-const qTail="substr("+qUrl+",length('https://jobs.ashbyhq.com/')+1)";
+const qHostTail="substr("+qUrl+",instr("+qUrl+",'://')+3)";
+const qTail="substr("+qHostTail+",instr("+qHostTail+",'/')+1)";
 const qId="lower(substr("+qTail+",instr("+qTail+",'/')+1,36))";
-const quarantineFence=(alias)=>"NOT EXISTS(SELECT 1 FROM event_application_tasks q WHERE q.state='BLOCKED' AND q.outcome='SUBMISSION_UNCERTAIN' AND q.stop_requested=1 AND (q.job_key="+alias+".job_key OR instr(lower(json_extract("+alias+".payload,'$.target_url')),"+qId+")>0 OR instr(lower(json_extract("+alias+".payload,'$.job_url')),"+qId+")>0))";
+const cleanUrlSql=value=>{const noHash="substr("+value+",1,instr("+value+"||'#','#')-1)";return "replace(rtrim(substr("+noHash+",1,instr("+noHash+"||'?','?')-1),'/'),'https://job-boards.greenhouse.io/','https://boards.greenhouse.io/')";};
+const quarantineFence=(alias)=>{
+ const target="lower(json_extract("+alias+".payload,'$.target_url'))",job="lower(json_extract("+alias+".payload,'$.job_url'))";
+ const uuid="length("+qId+")=36 AND substr("+qId+",9,1)='-' AND (instr("+target+","+qId+")>0 OR instr("+job+","+qId+")>0)";
+ return "NOT EXISTS(SELECT 1 FROM event_application_tasks q WHERE q.stop_requested=1 AND (q.state='UNKNOWN_OUTCOME' OR (q.state='BLOCKED' AND q.outcome='SUBMISSION_UNCERTAIN')) AND (q.job_key="+alias+".job_key OR ("+uuid+") OR "+cleanUrlSql(target)+"="+cleanUrlSql(qUrl)+" OR "+cleanUrlSql(job)+"="+cleanUrlSql(qUrl)+"))";
+};
+
 export async function handle({request,env},role){
  const secret=role==='owner'?env.EVENT_OWNER_KEY:env.EVENT_WORKER_KEY;
  if(!secret||secret.length<32||!env.DB)return json({error:'preview not configured'},503);
@@ -85,15 +93,15 @@ export async function handle({request,env},role){
   if(!['manual','continuous'].includes(origin))return json({error:'invalid origin'},400);
   if(origin==='continuous'&&!(await stmt('SELECT enabled FROM event_automation_control WHERE singleton=1').first())?.enabled)return json({error:'continuous paused'},409);
   let p;try{p=await normalize(b.job,env)}catch(e){return json({error:e.message},400)}
-  const quarantined=await stmt("SELECT job_key,payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
-  for(const q of quarantined.results){const old=JSON.parse(q.payload),id=ashbyPostingId(old.target_url);
-   if(q.job_key===p.job_key||p.job_url===old.job_url||p.target_url===old.target_url||(id&&(p.job_url.toLowerCase().includes(id)||p.target_url.toLowerCase().includes(id))))return json({error:'Vacancy quarantined; no retry or duplicate execution'},409);}
+  const quarantined=await stmt("SELECT job_key,payload FROM event_application_tasks WHERE stop_requested=1 AND (state='UNKNOWN_OUTCOME' OR (state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN'))").all();
+  for(const q of quarantined.results){const old=JSON.parse(q.payload),identity=providerIdentity(old.target_url),id=ashbyPostingId(old.target_url)||(identity?.startsWith('lever:')?identity.split(':')[2]:null);
+   if((providerIdentity(p.target_url)&&providerIdentity(p.target_url)===providerIdentity(old.target_url))||q.job_key===p.job_key||p.job_url===old.job_url||p.target_url===old.target_url||(id&&(p.job_url.toLowerCase().includes(id)||p.target_url.toLowerCase().includes(id))))return json({error:'Vacancy quarantined; no retry or duplicate execution'},409);}
   const payload=JSON.stringify(p),hash=await sha(payload),id=crypto.randomUUID(),t=now();
   // INSERT and receipt in one D1 transaction. Conditional receipt protects against
   // identity conflicts even when simultaneous requests race.
   await db.batch([
    stmt(`INSERT OR IGNORE INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin)
-     SELECT ?,?,?,?,'QUEUED',?,?,? WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND NOT EXISTS(SELECT 1 FROM event_application_receipts WHERE source=? AND event_id=?) AND (?<>'active_listing' OR NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')))`,id,p.job_key,payload,hash,t,t,origin,origin,p.source,p.event_id,p.freshness_basis||''),
+     SELECT ?,?,?,?,'QUEUED',?,?,? WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND NOT EXISTS(SELECT 1 FROM event_application_receipts WHERE source=? AND event_id=?) AND (?<>'active_listing' OR NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state IN ('QUEUED','CLAIMED') OR (state='UNKNOWN_OUTCOME' AND stop_requested=0))))`,id,p.job_key,payload,hash,t,t,origin,origin,p.source,p.event_id,p.freshness_basis||''),
    stmt(`INSERT OR IGNORE INTO event_application_receipts(source,event_id,job_key,payload_hash)
      SELECT ?,?,?,? FROM event_application_tasks WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND job_key=? AND json_extract(payload,'$.target_url')=? AND json_extract(payload,'$.job_url')=? AND json_extract(payload,'$.profile_platform')=?`,p.source,p.event_id,p.job_key,hash,origin,p.job_key,p.target_url,p.job_url,p.profile_platform)
   ]);
@@ -160,7 +168,11 @@ export async function handle({request,env},role){
   const t=now(),lease=crypto.randomUUID();
   // Expired workers are never automatically retried, even in preview.
   await stmt("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='LEASE_EXPIRED',updated_at=? WHERE state='CLAIMED' AND lease_until<=?",t,t).run();
-  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME')) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t,...(b.origin==='manual'?[b.task_id]:[])).first();return json({task:r||null});
+  const r=await stmt(`UPDATE event_application_tasks SET state='CLAIMED',lease=?,lease_until=?,attempt=attempt+1,launch_started=0,last_verified_at=NULL,updated_at=? WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=? ${originFence} AND ${quarantineFence('t')} AND (origin='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) ORDER BY CASE origin WHEN 'manual' THEN 0 ELSE 1 END,created_at,task_id LIMIT 1) AND state='QUEUED' AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state='CLAIMED' OR (state='UNKNOWN_OUTCOME' AND stop_requested=0))) RETURNING task_id,payload,payload_hash,lease,lease_until,resume_lease,resume_url,origin`,lease,t+300,t,t,...(b.origin==='manual'?[b.task_id]:[])).first();if(r?.origin==='continuous'){
+   const ledger=await stmt("SELECT name FROM sqlite_master WHERE type='table' AND name='event_continuous_dispatch'").first();
+   if(ledger)await stmt("UPDATE event_continuous_dispatch SET task_id=? WHERE scope='continuous' AND state='invoking' AND task_id IS NULL AND EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id=? AND lease=? AND state='CLAIMED')",r.task_id,r.task_id,lease).run();
+  }
+  return json({task:r||null});
  }
  if(role==='worker'&&['heartbeat','begin','defer_prelaunch','finish','reverify','pause_human','begin_human_resume'].includes(b.action)){
   const id=String(b.task_id||''),lease=String(b.lease||''),t=now();

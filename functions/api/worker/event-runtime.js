@@ -104,7 +104,7 @@ export async function onRequestGet({env,request}){
   const legacy=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
   if(legacy.n)return reply({ready:false,detail:'Legacy task lane is occupied'},409);
   stage='uncertain_execution_fence';
-  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
+  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0").first();
   if(unsafe.n)return reply({ready:false,detail:'Uncertain execution requires reconciliation; queued work preserved',applications_enabled:false},409);
   stage='event_task_schema';
   const queue=await env.DB.prepare("SELECT SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state='CLAIMED' THEN 1 ELSE 0 END) AS claimed FROM event_application_tasks").first();
@@ -133,8 +133,8 @@ export async function requeueReviewedPreview(env,previous,candidate,workspaceId,
  const row=await env.DB.prepare(`UPDATE event_application_tasks SET state='QUEUED',origin='manual',payload=?,payload_hash=?,lease=NULL,lease_until=NULL,outcome=NULL,retry_after=0,launch_started=0,resume_lease=NULL,resume_url=NULL,last_verified_at=NULL,updated_at=?
  WHERE task_id=? AND payload_hash=? AND attempt=? AND attempt<3 AND stop_requested=0 AND launch_started=1
  AND ((state='ACTION_REQUIRED' AND outcome='ATS_REVIEW_READY') OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT'))
- AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id OR i.state IN ('RESERVED','UNCERTAIN'))
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME'))
+ AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id OR i.state='RESERVED')
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state IN ('QUEUED','CLAIMED') OR (state='UNKNOWN_OUTCOME' AND stop_requested=0)))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
  AND EXISTS(SELECT 1 FROM visible_fill_requests v JOIN visible_fill_targets x ON x.workspace_id=v.workspace_id WHERE v.workspace_id=? AND v.status='executing' AND x.job_url=?)
@@ -158,7 +158,7 @@ export async function onRequestPost({request,env}){
  if(provider==='apify'){try{apifyConfig(env);}catch{return reply({detail:'Private Actor is not configured'},503);}}
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
- const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first();
+ const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0").first();
  if(unsafe.n)return reply({detail:'Uncertain execution requires reconciliation; no provider invoked'},409);
  if(provider==='apify'){
   const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
@@ -210,7 +210,7 @@ export async function onRequestPost({request,env}){
   }
   const parkedResume=scoped&&reservation?.scope==='manual'?await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND state='QUEUED' AND (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL)").bind(reservation.task_id).first():null;
   const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
-  const intents=ledger?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE state IN ('RESERVED','UNCERTAIN') LIMIT 1").first():null;
+  const intents=ledger?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE state='RESERVED' LIMIT 1").first():null;
   if(intents)return reply({detail:'Unresolved submission intent; reconcile before launching another job'},409);
   const policy=ledger&&env.EVENT_AUTO_SUBMIT_ENABLED==='1'&&scoped&&provider==='railway'?await env.DB.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first():null;
   const manualConsent=policy?.enabled===1&&reservation?.scope==='manual'?await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND origin='manual' AND state='QUEUED' AND ((json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1) OR (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL)) AND json_extract(payload,'$.owner_authorized_submit')=1").bind(reservation.task_id).first():null;

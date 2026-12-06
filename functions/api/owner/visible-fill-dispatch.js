@@ -19,11 +19,11 @@ export async function onRequestPost({request,env}){
  if(b.job_url!==undefined){const normalized=normalizeManualTarget(b.job_url);if(!normalized)return reply({detail:'Unsupported job URL'},400);b.job_url=normalized;}
  let stage='ledger';
  try{
-  const [control,legacy,event]=await Promise.all([env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first(),env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')").first()]);
+  const [control,legacy,event]=await Promise.all([env.DB.prepare('SELECT enabled FROM event_automation_control WHERE singleton=1').first(),env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first(),env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE (state IN ('QUEUED','CLAIMED') OR (state='UNKNOWN_OUTCOME' AND stop_requested=0))").first()]);
   if(!control||!legacy||!event||control.enabled||legacy.n||event.n)return reply({detail:'Another execution is active or requires reconciliation'},409);
   if(b.job_url){
    stage='vacancy_history';
-   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
+   const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE stop_requested=1 AND (state='UNKNOWN_OUTCOME' OR (state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN'))").all();
    if(!history.success||!Array.isArray(history.results))return reply({detail:'Vacancy history unavailable',stage},503);
    for(const previous of history.results){if(matchesQuarantinedPosting(b.job_url,JSON.parse(previous.payload)))return reply({detail:'Vacancy quarantined: previous submission outcome uncertain. Reconcile before retrying.',stage,code:'SUBMISSION_UNCERTAIN'},409);}
   }

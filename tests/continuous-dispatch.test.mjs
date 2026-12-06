@@ -12,7 +12,7 @@ test('dispatch diagnostics distinguish uncertainty, stale lease, native/visible 
  const {dispatchDiagnostics}=await import('../functions/_lib/continuous_dispatch.js');
  const row={enabled:1,continuous_ready:2,manual_queued:0,manual_ready:0,claimed:1,expired_claims:1,unknown_outcomes:1,native_active:1,visible_active:1,dispatch_active:1,dispatch_blocked:1,used_24h:5};
  const result=await dispatchDiagnostics({...env,CONTINUOUS_DAILY_RUN_CAP:'5',DB:{prepare:()=>({bind:()=>({first:async()=>row})})}},1000);
- assert.deepEqual(result.reasons,['UNKNOWN_APPLICATION_OUTCOME','EXPIRED_APPLICATION_LEASE','NATIVE_EXECUTION_ACTIVE','VISIBLE_EXECUTION_ACTIVE','DISPATCH_RECONCILIATION_REQUIRED','DAILY_DISPATCH_LIMIT_REACHED']);
+ assert.deepEqual(result.reasons,['UNKNOWN_APPLICATION_OUTCOME','EXPIRED_APPLICATION_LEASE','NATIVE_EXECUTION_ACTIVE','VISIBLE_EXECUTION_ACTIVE','PREVIOUS_WORKER_FINISHING','DAILY_DISPATCH_LIMIT_REACHED']);
 });
 test('expired never-launched attempt is isolated without removing a live lane or an intent',async()=>{
  const {DatabaseSync}=await import('node:sqlite');

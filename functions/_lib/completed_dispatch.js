@@ -1,9 +1,10 @@
+import {isolateEndedApplication} from './isolated_application.js';
 // Recover lost terminal callbacks, never submission uncertainty or a live worker.
 const safe="((t.state='DRY_RUN_READY' AND t.outcome='READY_TO_SUBMIT') OR (t.state='ACTION_REQUIRED' AND t.outcome IN ('ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','RECOVERY_TAB_LOST','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','MANUAL_DISCLOSURES','ATS_TAB_AMBIGUOUS')) OR (t.state='BLOCKED' AND t.outcome IN ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION','QUESTION_UNRESOLVED','RESUME_TAILORING_REQUIRED','FORM_ERROR')))";
 export const completedDispatchCandidates=`SELECT d.dispatch_id,d.workflow_run_id,d.state,d.updated_at,d.task_id FROM event_continuous_dispatch d JOIN event_application_tasks t ON t.task_id=d.task_id
  WHERE d.scope='manual' AND d.state IN ('blocked','running','invoking') AND d.updated_at<=? AND ${safe}
- AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=t.task_id OR i.state IN ('RESERVED','UNCERTAIN'))
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME','QUEUED'))
+ AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=t.task_id OR i.state='RESERVED')
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state IN ('CLAIMED','QUEUED') OR (state='UNKNOWN_OUTCOME' AND stop_requested=0)))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  ORDER BY d.updated_at LIMIT 1`;
@@ -11,7 +12,8 @@ export async function reconcileCompletedDispatch(env,fetcher=fetch,t=Math.floor(
  if(!env.DB||!env.GH_DISPATCH_TOKEN||env.GH_REPO_OWNER!=='anuroop258'||env.GH_REPO_NAME!=='autonomous-career-agent-cloud')return false;
  try{
   const d=await env.DB.prepare(completedDispatchCandidates).bind(t-180).first();
-  if(!d||!/^[a-f0-9-]{36}$/.test(d.dispatch_id)||!/^\d{1,24}$/.test(String(d.workflow_run_id)))return false;
+  if(!d)return await isolateEndedApplication(env,fetcher,t);
+  if(!/^[a-f0-9-]{36}$/.test(d.dispatch_id)||!/^\d{1,24}$/.test(String(d.workflow_run_id)))return false;
   const r=await fetcher('https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud/actions/runs/'+d.workflow_run_id,{redirect:'manual',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+env.GH_DISPATCH_TOKEN,Accept:'application/vnd.github+json','User-Agent':'CareerAgent-terminal-recovery'}});
   if(!r.ok)return false;
   const run=await r.json();

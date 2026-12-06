@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {isolateEndedApplication} from '../functions/_lib/isolated_application.js';
+import {handle as gateway} from '../functions/_lib/event_delivery_preview.js';
+import {onRequestPost as submit} from '../functions/api/submission-intent.js';
+import {reserveSql,dispatchDiagnostics} from '../functions/_lib/continuous_dispatch.js';
+const oldUrl='https://jobs.lever.co/fixture/00000000-0000-4000-8000-000000000001/apply';
+const newUrl='https://jobs.lever.co/fixture/00000000-0000-4000-8000-000000000002/apply';
+const did='c953f204-6d73-4ad7-82bd-6caab13767e2';
+function fixture(){
+ const db=new DatabaseSync(':memory:');
+ for(const m of ['014_event_delivery_preview','015_event_recovery','016_event_checkpoint_resume','017_event_automation_control','018_event_reverification_health','020_submission_intents','021_continuous_dispatch','022_owner_url_dispatch_scope','023_submission_execution_fence'])db.exec(readFileSync(new URL('../migrations/'+m+'.sql',import.meta.url),'utf8'));
+ db.exec('CREATE TABLE tasks(status TEXT); CREATE TABLE IF NOT EXISTS visible_fill_requests(status TEXT); CREATE TABLE applications(url TEXT,status TEXT)');
+ db.exec('UPDATE event_automation_control SET enabled=1; UPDATE event_submission_policy SET enabled=1,daily_cap=5');
+ const t=Math.floor(Date.now()/1000);
+ db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,outcome,created_at,updated_at,origin,lease,lease_until,launch_started,attempt) VALUES('old','old',?,'hash','UNKNOWN_OUTCOME','SUBMISSION_UNCERTAIN',?,?, 'manual','expired',?,1,3)").run(JSON.stringify({job_url:oldUrl,target_url:oldUrl}),t-1000,t-700,t-600);
+ db.prepare("INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at,armed_at) VALUES('old','old','lever:fixture:00000000-0000-4000-8000-000000000001',3,'expired','one-use',?,'UNCERTAIN',?,?)").run(t-1000,t-700,t-800);
+ db.prepare("INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,workflow_run_id,scope,task_id,result) VALUES(?,'blocked',?,?,'47685133287','manual','old','review_required')").run(did,t-1000,t-700);
+ const statement=(sql,args=[])=>({sql,args,bind:(...a)=>statement(sql,a),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({success:true,results:db.prepare(sql).all(...args)}),run:async()=>({success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}})});
+ const env={DB:{prepare:sql=>statement(sql),batch:async statements=>{db.exec('BEGIN');try{const results=[];for(const s of statements){db.prepare(s.sql).all(...s.args);results.push({success:true,meta:{changes:db.prepare('SELECT changes() n').get().n}});}db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}},EVENT_PREVIEW_ENABLED:'1',EVENT_WORKER_KEY:'w'.repeat(40),EVENT_OWNER_KEY:'o'.repeat(40),EVENT_CONTINUOUS_WAKE_ENABLED:'1',EVENT_OWNER_URL_BATCH_ENABLED:'1',EVENT_AUTO_SUBMIT_ENABLED:'1',EVENT_APPROVED_HOSTS:'jobs.lever.co,boards.greenhouse.io,job-boards.greenhouse.io',CONTINUOUS_DAILY_RUN_CAP:'100',GH_REPO_OWNER:'anuroop258',GH_REPO_NAME:'autonomous-career-agent-cloud',GH_DISPATCH_TOKEN:'fixture'};
+ const run={id:47685133287,status:'completed',conclusion:'failure',event:'workflow_dispatch',display_title:'Continuous fill '+did,repository:{full_name:'anuroop258/autonomous-career-agent-cloud'}};
+ const fetcher=async()=>Response.json(run);
+ const call=async(fn,body,key=env.EVENT_WORKER_KEY)=>fn({env,request:new Request('https://site.example/api',{method:'POST',headers:{'X-Event-Key':key},body:JSON.stringify(body)})});
+ const addNew=(url=newUrl,id='new')=>db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES(?,?,?,'hash','QUEUED',?,?,'continuous')").run(id,id,JSON.stringify({job_url:url,target_url:url}),t,t);
+ return {db,env,t,run,fetcher,call,addNew};
+}
+test('ended uncertain application is isolated without deleting intent, receipt data or task outcome',async()=>{
+ const f=fixture();assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t),true);
+ assert.deepEqual({...f.db.prepare("SELECT state,outcome,stop_requested FROM event_application_tasks WHERE task_id='old'").get()},{state:'UNKNOWN_OUTCOME',outcome:'SUBMISSION_UNCERTAIN',stop_requested:1});
+ const i=f.db.prepare("SELECT * FROM event_submission_intents WHERE task_id='old'").get();assert.equal(i.state,'UNCERTAIN');assert.equal(i.permit,'one-use');assert.equal(i.armed_at,f.t-800);
+ assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'finished');
+ const d=await dispatchDiagnostics(f.env,f.t);assert.equal(d.counts.unknown_outcomes,1);assert.equal(d.counts.unisolated_outcomes,0);assert.equal(d.reasons.includes('UNKNOWN_APPLICATION_OUTCOME'),false);assert.equal(d.reasons.includes('PREVIOUS_WORKER_FINISHING'),false);
+});
+test('next distinct vacancy can reserve the lane, claim, reserve a permit and arm exactly once',async()=>{
+ const f=fixture();await isolateEndedApplication(f.env,f.fetcher,f.t);f.addNew();
+ assert.ok(f.db.prepare(reserveSql).get('next-dispatch',f.t,f.t,f.t,f.t-86400,100));
+ const r=await f.call(ctx=>gateway(ctx,'worker'),{action:'claim',worker:'fixture'});const claim=(await r.json()).task;assert.equal(claim.task_id,'new');
+ f.db.prepare("UPDATE event_application_tasks SET launch_started=1,last_verified_at=? WHERE task_id='new'").run(f.t);
+ const response=await f.call(submit,{action:'reserve',task_id:'new',lease:claim.lease,mode:'authorized_submit',observed_url:newUrl,resume_verified:true,required_fields_verified:true,same_tab:true,human_challenge:false,final_control_verified:true,history_clear:true});
+ assert.equal(response.status,200);const permit=(await response.json()).permit;
+ const first=await f.call(submit,{action:'authorize_click',task_id:'new',lease:claim.lease,permit});assert.equal(first.status,200);
+ assert.equal((await f.call(submit,{action:'authorize_click',task_id:'new',lease:claim.lease,permit})).status,409);
+ assert.equal(f.db.prepare("SELECT state FROM event_submission_intents WHERE task_id='old'").get().state,'UNCERTAIN');
+});
+test('same Lever posting and apply/query aliases remain blocked from claim',async()=>{
+ for(const url of [oldUrl,oldUrl.replace('/apply',''),oldUrl+'?source=other']){
+  const f=fixture();await isolateEndedApplication(f.env,f.fetcher,f.t);f.addNew(url,'alias');
+  assert.equal((await (await f.call(ctx=>gateway(ctx,'worker'),{action:'claim',worker:'fixture'})).json()).task,null);
+ }
+});
+test('same Greenhouse identity across host aliases is locked without prefix matching another job',async()=>{
+ for(const [url,blocked] of [['https://job-boards.greenhouse.io/fixture/jobs/123?gh_src=track',true],['https://boards.greenhouse.io/fixture/jobs/1234',false]]){
+  const f=fixture();await isolateEndedApplication(f.env,f.fetcher,f.t);f.db.prepare("UPDATE event_application_tasks SET payload=? WHERE task_id='old'").run(JSON.stringify({job_url:'https://boards.greenhouse.io/fixture/jobs/123',target_url:'https://boards.greenhouse.io/fixture/jobs/123'}));f.addNew(url,'alias');
+  const result=(await (await f.call(ctx=>gateway(ctx,'worker'),{action:'claim',worker:'fixture'})).json()).task;assert.equal(result===null,blocked);
+ }
+});
+test('live workflows, unexpired leases and active claims retain the shared lane',async()=>{
+ for(const change of ['workflow','lease','claim']){
+  const f=fixture();if(change==='workflow')f.run.status='in_progress';if(change==='lease')f.db.prepare("UPDATE event_application_tasks SET lease_until=? WHERE task_id='old'").run(f.t+30);if(change==='claim')f.db.exec("UPDATE event_application_tasks SET state='CLAIMED' WHERE task_id='old'");
+  assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t),false);assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'blocked');
+ }
+});
+test('lost metadata, mismatched run and transactional race never unlock',async()=>{
+ for(const change of ['missing','run','race']){
+  const f=fixture();if(change==='run')f.run.id=1;
+  const fetcher=async()=>{if(change==='missing')return new Response('',{status:503});if(change==='race')f.db.exec("UPDATE event_continuous_dispatch SET updated_at=updated_at+1");return Response.json(f.run);};
+  assert.equal(await isolateEndedApplication(f.env,fetcher,f.t),false);assert.equal(f.db.prepare("SELECT stop_requested FROM event_application_tasks WHERE task_id='old'").get().stop_requested,0);
+ }
+});

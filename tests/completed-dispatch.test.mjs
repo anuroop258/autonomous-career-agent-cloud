@@ -6,10 +6,10 @@ const id='c953f204-6d73-4ad7-82bd-6caab13767e2';
 function fixture(){
  const db=new DatabaseSync(':memory:');
  db.exec(`CREATE TABLE event_continuous_dispatch(dispatch_id TEXT,workflow_run_id TEXT,state TEXT,updated_at INTEGER,task_id TEXT,scope TEXT,result TEXT);
- CREATE TABLE event_application_tasks(task_id TEXT,state TEXT,outcome TEXT);
+ CREATE TABLE event_application_tasks(task_id TEXT,state TEXT,outcome TEXT,stop_requested INTEGER DEFAULT 0);
  CREATE TABLE event_submission_intents(task_id TEXT,state TEXT);
  CREATE TABLE tasks(status TEXT); CREATE TABLE visible_fill_requests(status TEXT);
- INSERT INTO event_application_tasks VALUES('task','ACTION_REQUIRED','ATS_REVIEW_READY');
+ INSERT INTO event_application_tasks(task_id,state,outcome) VALUES('task','ACTION_REQUIRED','ATS_REVIEW_READY');
  INSERT INTO event_continuous_dispatch VALUES('${id}','47685133287','blocked',100,'task','manual','review_required');`);
  const env={DB:{prepare:sql=>({bind:(...args)=>({first:async()=>db.prepare(sql).get(...args)||null})})},GH_DISPATCH_TOKEN:'test-fixture',GH_REPO_OWNER:'anuroop258',GH_REPO_NAME:'autonomous-career-agent-cloud'};
  const run={id:47685133287,status:'completed',conclusion:'success',event:'workflow_dispatch',display_title:'Continuous fill '+id,repository:{full_name:env.GH_REPO_OWNER+'/'+env.GH_REPO_NAME}};
@@ -32,7 +32,7 @@ test('unknown, cancelled, timed-out and submission-uncertain tasks cannot be rel
   assert.equal(await reconcileCompletedDispatch(f.env,f.fetcher,1000),false);assert.equal(f.state().state,'blocked');}
 });
 test('active task, visible workspace and native execution prevent reconciliation',async()=>{
- for(const sql of ["INSERT INTO event_application_tasks VALUES('other','CLAIMED',NULL)","INSERT INTO event_application_tasks VALUES('other','UNKNOWN_OUTCOME','UNKNOWN')","INSERT INTO tasks VALUES('running')","INSERT INTO visible_fill_requests VALUES('executing')"]){
+ for(const sql of ["INSERT INTO event_application_tasks(task_id,state,outcome) VALUES('other','CLAIMED',NULL)","INSERT INTO event_application_tasks(task_id,state,outcome) VALUES('other','UNKNOWN_OUTCOME','UNKNOWN')","INSERT INTO tasks VALUES('running')","INSERT INTO visible_fill_requests VALUES('executing')"]){
   const f=fixture();f.db.exec(sql);assert.equal(await reconcileCompletedDispatch(f.env,f.fetcher,1000),false);assert.equal(f.state().state,'blocked');}
 });
 test('failed, still-running, mismatched and unavailable workflow evidence fails closed',async()=>{
