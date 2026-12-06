@@ -14,7 +14,9 @@ export async function onRequestPost({request,env}){
  // lane fence and the D1 checks for active, queued or uncertain work below.
  if(env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Disable native portal execution before opening a manual browser'},409);
  let b;try{b=await request.json();}catch{return reply({detail:'Invalid request'},400);}
- if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['portal','job_url'].includes(k))||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
+ if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['portal','job_url','login_only'].includes(k))||!portals.has(b.portal))return reply({detail:'Select a supported portal'},400);
+ const loginOnly=b.login_only===true;
+ if(Object.hasOwn(b,'login_only')&&(!loginOnly||b.portal==='blank'||Object.hasOwn(b,'job_url')))return reply({detail:'Login-only workspace requires a named portal and no vacancy'},400);
  let jobUrl=null;
  if(Object.hasOwn(b,'job_url')){
   if(b.portal!=='blank'||!(jobUrl=normalizeManualTarget(b.job_url)))return reply({detail:'Use a supported exact HTTPS Ashby, Lever or Greenhouse job URL'},400);
@@ -27,16 +29,16 @@ export async function onRequestPost({request,env}){
    env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')").first()
   ]);
   if(!control||!legacy||!event)return reply({detail:'Execution ledger unavailable'},503);
-  if(control.enabled||legacy.n||event.n)return reply({detail:'Stop automation and reconcile active tasks before opening a manual browser'},409);
+  if(legacy.n||!loginOnly&&(control.enabled||event.n))return reply({detail:'Stop automation and reconcile active tasks before opening a manual browser'},409);
   if(jobUrl){
    const history=await env.DB.prepare("SELECT payload FROM event_application_tasks WHERE state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1").all();
    if(!history.success||!Array.isArray(history.results))return reply({detail:'Vacancy history unavailable'},503);
    if(history.results.some(x=>matchesQuarantinedPosting(jobUrl,JSON.parse(x.payload))))return reply({detail:'Vacancy quarantined: previous submission outcome uncertain. Reconcile before retrying.'},409);
   }
-  const r=await fetch(runner+'/workspace/ticket',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(60000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({portal:b.portal,...(jobUrl?{job_url:jobUrl}:{})})});
+  const r=await fetch(runner+'/workspace/ticket',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(60000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({portal:b.portal,...(loginOnly?{login_only:true}:{}),...(jobUrl?{job_url:jobUrl}:{})})});
   if(!r.ok)return reply({detail:r.status===409?'Browser is occupied: close a connected workspace or reconcile pending execution':'Private browser unavailable'},r.status===409?409:503);
   const data=await r.json();const u=new URL(data.url);
-  if(u.origin!==runner||u.pathname!=='/workspace/'||u.search||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||u.username||u.password||data.mode!==(jobUrl?'exact_fill_only':'manual_only')||!Number.isInteger(data.expires_in)||data.expires_in<1||data.expires_in>60)return reply({detail:'Invalid browser ticket'},503);
+  if(u.origin!==runner||u.pathname!=='/workspace/'||u.search||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||u.username||u.password||data.mode!==(loginOnly?'login_only':jobUrl?'exact_fill_only':'manual_only')||!Number.isInteger(data.expires_in)||data.expires_in<1||data.expires_in>60)return reply({detail:'Invalid browser ticket'},503);
   return reply({url:u.href,mode:data.mode,expires_in:data.expires_in});
  }catch{return reply({detail:'Private browser unavailable'},503);}
 }
