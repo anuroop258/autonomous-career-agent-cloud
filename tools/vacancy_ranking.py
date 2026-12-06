@@ -88,6 +88,12 @@ def entry_level_allowed(row):
             return False
     return True
 
+def target_role_allowed(row):
+    """Require a career-target title rather than matching incidental JD keywords."""
+    title=str(row.get('title') or '').casefold()
+    if re.search(r'\b(?:security|threat hunting|penetration|sales|recruiter|account executive|marketing|finance|legal|customer success|product manager|sre|site reliability)\b',title):return False
+    return bool(re.search(r'\b(?:generative ai|genai|gen ai|agentic ai|artificial intelligence|machine learning|deep learning|llm|nlp|computer vision|ai|ml|rag|python|software engineer|software developer|sde|swe|backend|back.end|full.stack|developer|data scientist|data analyst|data engineer|analytics engineer|devops|cloud engineer|qa engineer|test engineer)\b',title))
+
 def choose_candidate(candidates,history):
     if not candidates:return None
     recent=[str(x.get('company') or '').strip().casefold() for x in history if x.get('company')][:5]

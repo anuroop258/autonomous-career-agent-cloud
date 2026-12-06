@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path,PurePosixPath
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import private_bundle
-from vacancy_ranking import entry_level_allowed, choose_candidate, employment_allowed, publication_index, published_time, board_registry, scan_boards
+from vacancy_ranking import target_role_allowed, entry_level_allowed, choose_candidate, employment_allowed, publication_index, published_time, board_registry, scan_boards
 
 ORIGIN='https://autonomous-career-agent-cloud.pages.dev'
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -155,7 +155,7 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
-    if not entry_level_allowed(row):continue
+    if not entry_level_allowed(row) or not target_role_allowed(row):continue
     result=matcher.match(row['title'],row['description'])
     if result.get('eligible') is not True or result.get('experience_ok') is not True or result.get('score',0)<55:continue
     stats['matcher_pass']+=1
