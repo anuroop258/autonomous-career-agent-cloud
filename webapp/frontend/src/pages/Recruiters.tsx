@@ -55,7 +55,7 @@ function CloudAutomation() {
   }
   function lock(){setPassword("");setState(null);setNotice("");setError("");}
   return <div className="reference-page">
-    <PageHeader title="Automation" subtitle={state?"Private operations workspace":"Owner access required."}
+    <PageHeader title="Automation" subtitle={state?"Cloud execution and job application control center":"Owner access required."}
       actions={state?<><button className="my-btn" disabled={busy} onClick={refresh}>Refresh</button><button className="my-btn dark" disabled={busy} onClick={lock}>Lock</button></>:undefined}/>
     {error&&<ErrorBanner message={error}/>}
     {!state?<section className="reference-panel" style={{maxWidth:480,margin:"32px auto"}}>
@@ -73,10 +73,9 @@ function CloudAutomation() {
         <h2>Native execution history</h2><p>Existing cloud task records and cancellation.</p>
         {!state.queue_available?<ErrorBanner message="Task queue unavailable."/>:state.tasks.length===0?<EmptyState label="No cloud tasks recorded."/>:<div className="my-application-card" style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Portal</th><th>Operation</th><th>Status</th><th>Updated</th><th>Action</th></tr></thead><tbody>{state.tasks.map(t=><tr key={t.task_id}><td>{t.portal}</td><td>{t.operation}</td><td><StatusBadge status={t.status}/></td><td>{formatDate(t.updated_at)}</td><td>{["queued","running","stopping"].includes(t.status)?<button className="my-btn" disabled={busy||t.status==="stopping"} onClick={()=>void stop(t)}>Stop</button>:"—"}</td></tr>)}</tbody></table></div>}
       </section>
-      <section className="reference-panel">
-        <h2>Remaining production checks</h2><p>Portal login and live non-submitting workflow, encrypted state synchronization, Gmail authorization, automatic scheduling and measured credit limits must pass before enabling unattended applications.</p>
+      <details className="reference-panel" style={{marginBottom:16}}><summary><strong>Operational limitations and provider accounts</strong></summary><p>Portal login and live non-submitting workflow, encrypted state synchronization, Gmail authorization, automatic scheduling and measured credit limits must pass before enabling unattended applications.</p>
         <p>Provider usage: <a href="https://github.com/anuroop258/autonomous-career-agent-cloud/actions" target="_blank" rel="noreferrer">GitHub</a> · <a href="https://railway.com/" target="_blank" rel="noreferrer">Railway</a> · <a href="https://console.apify.com/" target="_blank" rel="noreferrer">Apify</a>. No estimated remaining balance is presented as real usage.</p>
-      </section>
+      </details>
       <details className="reference-panel" style={{marginBottom:16}}><summary><strong>Advanced diagnostics — provider validation</strong></summary>
       {state.validation_available===false&&<ErrorBanner message="Provider diagnostics are temporarily unavailable; operational controls are separate."/>}
       <p>Provider validation: {state.validation_enabled?"Enabled":"Disabled"} · UTC quota day: {state.utc_day} · Actual application costs not measured.</p>

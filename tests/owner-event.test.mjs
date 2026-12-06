@@ -44,3 +44,14 @@ test("native and event enablement cannot overlap; no arbitrary worker actions",a
  assert.equal((await f.call({action:"set_continuous",enabled:true})).status,409);
  assert.equal((await f.call({action:"claim",worker:"attacker"})).status,400);
 });
+
+test("owner receives real aggregate counts and dispatch configuration without exposing reservation identifiers",async()=>{
+ const f=fixture();
+ for(const file of ["021_continuous_dispatch","022_owner_url_dispatch_scope"])f.db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ const before=await(await f.call()).json();assert.equal(before.dispatch.schema_ready,true);assert.equal(before.dispatch.continuous_ready,false);assert.deepEqual(before.counts,{});
+ Object.assign(f.env,{EVENT_CONTINUOUS_WAKE_ENABLED:"1",GH_REPO_OWNER:"anuroop258",GH_REPO_NAME:"autonomous-career-agent-cloud",GH_DISPATCH_TOKEN:"private-fixture",CONTINUOUS_DAILY_RUN_CAP:"3"});
+ await f.call({action:"set_continuous",enabled:true});
+ for(let i=0;i<105;i++) f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES(?,?,?,?,?,?,?,?)").run("t"+i,"j"+i,JSON.stringify({title:"Fixture",company:"Fixture",target_url:"https://jobs.example.com/role"}),"hash","QUEUED",1,1,"continuous");
+ f.db.prepare("INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at) VALUES(?,?,?,?)").run("secret-reservation","accepted",Math.floor(Date.now()/1000),1);
+ const data=await(await f.call()).json();assert.equal(data.tasks.length,100);assert.equal(data.counts.QUEUED,105);assert.equal(data.dispatch.continuous_ready,true);assert.equal(data.dispatch.used_24h,1);assert.equal(data.dispatch.daily_limit,3);assert.deepEqual(data.dispatch.active,{state:"accepted"});assert.ok(!JSON.stringify(data).includes("secret-reservation"));assert.ok(!JSON.stringify(data).includes("private-fixture"));
+});

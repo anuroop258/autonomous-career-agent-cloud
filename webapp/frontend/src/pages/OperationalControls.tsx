@@ -1,11 +1,14 @@
 import {useEffect,useRef,useState} from "react";
 import {ErrorBanner,StatusBadge} from "../components/ui";
+import {Link} from "react-router-dom";
+import "./automation-operations.css";
 const PORTALS=["naukri","indeed","linkedin","shine","timesjobs","glassdoor"] as const;
 type Portal=typeof PORTALS[number];
 const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"LinkedIn",shine:"Shine",timesjobs:"TimesJobs",glassdoor:"Glassdoor"};
 type Task={task_id:string;portal:string;status:string;operation:string};
 type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean};
-type EventState={submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+type BatchResult={url:string;state:string;previous_state?:string;outcome?:string|null};
+type EventState={counts?:Record<string,number>;dispatch?:{schema_ready:boolean;continuous_ready:boolean;manual_ready:boolean;active:null|{state:string};used_24h:number|null;daily_limit:number|null};submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
 export const isLocalWorkspace=loopback;
@@ -19,17 +22,19 @@ async function jsonReq<T>(url:string,headers:Record<string,string>,body?:unknown
 export default function OperationalControls({password,tasks,native,refresh}:{password:string;tasks:Task[];native:Partial<Record<Portal,boolean>>;refresh:()=>Promise<void>}){
  const [event,setEvent]=useState<EventState|null>(null),[err,setErr]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  const [url,setUrl]=useState("");
+ const [batchResults,setBatchResults]=useState<BatchResult[]>([]),[filter,setFilter]=useState("all"),[updated,setUpdated]=useState<number|null>(null);
+ const pendingLoad=useRef(false);const alive=useRef(true);const generation=useRef(0);
  const opening=useRef(false);
  const [maxJobs,setMaxJobs]=useState(1);
  const [submissionCap,setSubmissionCap]=useState(1);
  const headers={"X-Automation-Password":password};
- async function load(){try{setEvent(await jsonReq<EventState>("/api/owner/event",headers));}catch(e){setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}}
- useEffect(()=>{void load();const id=window.setInterval(()=>{if(!document.hidden)void load();},5000);return()=>window.clearInterval(id);},[password]);
+ async function load(force=false){if(pendingLoad.current&&!force)return;const version=++generation.current;pendingLoad.current=true;try{const result=await jsonReq<EventState>("/api/owner/event",headers);if(alive.current&&generation.current===version){setEvent(result);setUpdated(Date.now());}}catch(e){if(alive.current&&generation.current===version)setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}finally{if(generation.current===version)pendingLoad.current=false;}}
+ useEffect(()=>{alive.current=true;void load(true);const id=window.setInterval(()=>{if(!document.hidden)void load();},5000);return()=>{alive.current=false;generation.current++;pendingLoad.current=false;window.clearInterval(id);};},[password]);
  async function act(path:string,body:unknown){
   setBusy(true);setErr("");setMessage("");
   try{const result=await jsonReq<{task_id?:string;state?:string;status?:string;enabled?:boolean}>(path,headers,body);
-   setMessage(result.task_id?`Request recorded: ${result.state||result.status||"accepted"}`:result.enabled!==undefined?`Continuous preview ${result.enabled?"requested ON":"OFF"}`:"Request accepted; refresh for outcome");
-   await load();await refresh();
+   setMessage(result.task_id?`Request recorded: ${result.state||result.status||"accepted"}`:result.enabled!==undefined?`Automation ${result.enabled?"start requested":"stop requested"}`:"Request accepted; refresh for outcome");
+   await load(true);await refresh();
   }catch(e){setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
  }
  async function openInterrupted(taskId:string){
@@ -56,7 +61,12 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
    if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
   }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
  }
- const c=event?.continuous;
+ const c=event?.continuous;const dispatch=event?.dispatch;
+ const counts=event?.available?event.counts:undefined;
+ const n=(...states:string[])=>counts?states.reduce((sum,s)=>sum+(counts[s]||0),0):"—";
+ const current=event?.tasks.find(t=>t.state==="CLAIMED");
+ const history=(event?.tasks||[]).filter(t=>filter==="all"||filter==="attention"&&["ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED"].includes(t.state)||filter===t.state);
+ const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
  async function launchExactUrl(){
   if(opening.current||busy||!url.trim())return;
   if(event?.owner_url_batch_enabled){
@@ -64,7 +74,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
    if(urls.length>20){setErr("A batch supports at most 20 URLs.");return;}
    if(!window.confirm("Queue these exact vacancies for cloud filling? Final submission remains disabled."))return;
    opening.current=true;setBusy(true);setErr("");setMessage("");
-   try{const result=await jsonReq<{queued:number;results?:{status:string}[]}>("/api/owner/event",headers,{action:"enqueue_url_batch",urls,confirm_fill_only:true});setMessage(`${result.queued} URL(s) queued. Browser viewing is optional; inspect task outcomes below.`);await load();}catch(e){setErr(e instanceof Error?e.message:String(e));}finally{opening.current=false;setBusy(false);}return;
+   try{const result=await jsonReq<{queued:number;results?:BatchResult[];dispatch?:{status:string}}>("/api/owner/event",headers,{action:"enqueue_url_batch",urls,confirm_fill_only:true});setBatchResults(result.results||[]);setMessage(`${result.queued} URL(s) queued · dispatch: ${result.dispatch?.status||"not started"}.`);await load(true);}catch(e){setErr(e instanceof Error?e.message:String(e));}finally{opening.current=false;setBusy(false);}return;
   }
   const target=url.trim();
   if(!window.confirm("Verify and fill this exact vacancy in a private cloud browser? Final submission remains manual."))return;
@@ -81,31 +91,40 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
   finally{opening.current=false;setBusy(false);}
  }
  const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state)||t.live_human_pause)||[];
- return <>
+ return <div className="automation-ops">
  {err&&<ErrorBanner message={err}/>}
  {message&&<p role="status">{message}</p>}
- <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Continuous cloud automation</h2><p>Official employer feeds and authorized Gmail alerts → verified exact vacancy → existing eligibility matcher → event queue → original ATS runner. Submission follows the explicit policy below.</p>
- <p><StatusBadge status={!event?.available?"Not ready":c?.operational?"Running":c?.enabled?"ON requested — worker not ready":"Stopped"}/></p>
+ <section className="ops-overview reference-panel">
+ <div className="ops-title"><div><span className="ops-eyebrow">CLOUD OPERATIONS</span><h2>Autonomous CareerAgent</h2><p>Discover, match, prepare and fill eligible vacancies.</p></div><StatusBadge status={status}/></div>
+ <div className="ops-metrics">{[["Queued",n("QUEUED")],["Running",n("CLAIMED")],["Review ready",n("DRY_RUN_READY")],["Submitted",n("SUBMITTED")],["Needs attention",n("ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED")]].map(([label,value])=><div className="ops-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+ <div className="ops-current"><div><span className="ops-eyebrow">CURRENT JOB</span><strong>{current?`${current.title} · ${current.company}`:dispatch?.active?"Dispatch "+dispatch.active.state:"No active application"}</strong><p>{current?(current.outcome||"Worker has claimed the job; detailed form steps are not reported yet."):"Counts are from the execution ledger, not estimated progress."}</p></div><button className="my-btn" type="button" disabled={busy||!current} onClick={()=>void watchBrowser()}>Watch live Chrome</button></div>
+ <div className="ops-readiness"><span>Discovery: {c?.health?.find(h=>h.service==="discovery")?.fresh?"Heartbeat received":"No fresh heartbeat"}</span><span>Dispatch: {dispatch?.continuous_ready?"Configured":"Disabled / unavailable"}</span><span>24-hour runs: {dispatch?.used_24h??"—"} / {dispatch?.daily_limit??"—"}</span><span>Updated: {updated?new Date(updated).toLocaleTimeString():"—"}</span></div>
+ <div className="ops-links"><Link to="/resume-match">Upload resume</Link><Link to="/resume-tailoring">Tailor resume</Link><Link to="/applications">Applications</Link></div>
+ </section>
+ <section className="reference-panel ops-section">
+ <div className="ops-title"><h2>Master automation controls</h2><StatusBadge status={c?.enabled?"ON requested":"OFF"}/></div>
+ {!dispatch?.continuous_ready&&<p className="ops-warning">Automatic dispatch is not configured in production. Starting discovery alone does not launch application workers.</p>}
+ {dispatch?.active?.state==="blocked"&&<p className="ops-warning">A previous dispatch needs reconciliation. No automatic retry will be attempted.</p>}
  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
  <button className="my-btn dark" disabled={busy||!event?.available||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous discovery and execution using the current submission policy?"))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
  <button className="my-btn" disabled={busy||!event?.available||!c?.enabled} onClick={()=>void act("/api/owner/event",{action:"set_continuous",enabled:false})}>Stop cloud automation</button>
  </div>
  {event?.submission?.available&&<div style={{marginTop:12}}><strong>Verified automatic submission</strong><p>{event.submission.enabled?"Enabled":"Disabled"} — independently verified Ashby, Lever and Greenhouse jobs only. Requires a tailored resume, exact form checks and a confirmed receipt. Other routes stay fill-only.</p><label>Daily application limit <select value={submissionCap} onChange={e=>setSubmissionCap(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label><button className="my-btn dark" disabled={busy||event.submission.enabled} onClick={()=>{if(window.confirm("Authorize the existing engine to submit independently verified eligible jobs, up to the selected limit, using your verified profile and tailored resume?"))void act("/api/submission-intent",{action:"set_policy",enabled:true,daily_cap:submissionCap,confirm:true});}}>Enable submission</button><button className="my-btn" disabled={busy||!event.submission.enabled} onClick={()=>void act("/api/submission-intent",{action:"set_policy",enabled:false,daily_cap:submissionCap,confirm:true})}>Disable submission</button></div>}
- <p><button className="my-btn" type="button" disabled={busy} onClick={()=>void watchBrowser()}>Watch running browser</button> <span>Optional live view. Closing the viewer does not stop an autonomous task.</span></p>
+ <p>Live Chrome is optional; closing its viewer does not stop an autonomous task.</p>
+ {!event?.submission?.available&&<p className="ops-warning">Automatic submission is unavailable in the current deployment. No real submission is enabled by these controls.</p>}
  <p>{event?.reason||"Stop pauses continuous work only; manual portal tasks remain separate."}</p>
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
- <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Apply by URL</h2><p>{event?.owner_url_batch_enabled?"Paste public HTTPS employer or ATS vacancies, one per line. Jobs enter the existing cloud queue in order. The browser viewer is optional. Final submission remains disabled.":"Legacy exact-URL fill preview: approved employer boards only. The broader URL queue is not enabled yet."}</p>
+ <section className="reference-panel ops-section">
+ <div className="ops-title"><h2>Apply by URL</h2><StatusBadge status={dispatch?.manual_ready?"Queue configured":"Single URL preview"}/></div><p>{event?.owner_url_batch_enabled?"Paste public HTTPS employer or ATS vacancies, one per line. Jobs enter the existing cloud queue in order. The browser viewer is optional. Final submission remains disabled.":"Legacy exact-URL fill preview: approved employer boards only. The broader URL queue is not enabled yet."}</p>
  <form onSubmit={e=>{e.preventDefault();void launchExactUrl();}}>
  <label>Exact application URL{event?.owner_url_batch_enabled?<textarea required rows={5} value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://employer.com/careers/job/123" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>:<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>}</label>
  <button className="my-btn dark" disabled={busy||!url.trim()||(!event?.owner_url_batch_enabled&&c?.enabled===true)}>{busy?"Requesting…":event?.owner_url_batch_enabled?"Queue URLs (fill only)":"Apply by URL (fill only)"}</button>
  {!event?.owner_url_batch_enabled&&c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
  <p>Previously attempted and uncertain vacancies are protected against duplicate execution. Native portal links use their separate portal controls.</p>
- </form></section>
+ </form>{batchResults.length>0&&<div className="ops-batch" aria-label="Batch results">{batchResults.map((r,i)=><div key={`${i}:${r.url}`}><span className="ops-url">{r.url}</span><StatusBadge status={r.state}/>{r.outcome&&<small>{r.outcome}</small>}</div>)}</div>}</section>
  <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Individual portal runs</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
+ <h2>Individual portal controls</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
  <label>Cloud limit per run <select value={maxJobs} onChange={e=>setMaxJobs(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>
  <div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Portal</th><th>Cloud status</th><th>Cloud Start / Stop</th><th>Local manual</th><th>Browser session</th></tr></thead><tbody>
  {PORTALS.map(p=>{const task=tasks.find(t=>t.portal===p&&active(t.status));return <tr key={p}><td>{titles[p]}</td><td>{task?.status||(native[p]?"Ready for owner-approved start":"Not verified")}</td>
@@ -117,10 +136,10 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  <section className="reference-panel" style={{marginBottom:16}}><h2>Action required</h2><p>Live verification uses the original remote tab. Open the private interruption link only when assistance is required. Do not submit during a fill-only run.</p>
  {actionRequired.length===0?<p>{event?.available?"No event task needs review.":"Event queue not connected."}</p>:actionRequired.map(t=><article key={t.task_id}><strong>{t.title} — {t.company}</strong><p>{t.outcome||t.state}. Do not restart an uncertain submission. Use the private intervention console when configured; opening the vacancy is not same-tab continuation.</p>{/^https:\/\//.test(t.target_url)&&<a href={t.target_url} target="_blank" rel="noreferrer">Review vacancy</a>}{t.live_human_pause&&<div style={{border:"1px solid var(--border, #888)",padding:10,marginTop:8}}><p><strong>Manual verification window is open.</strong> Automation is paused and the worker retains its lease.</p><button className="my-btn dark" disabled={busy} onClick={()=>void openInterrupted(t.task_id)}>Open interrupted browser</button><p>Complete CAPTCHA, OTP or login in the existing tab. Return to the original vacancy, then resume. If already connected, use the existing private Chrome tab.</p><button className="my-btn dark" disabled={busy} onClick={()=>{if(window.confirm("I completed verification manually, returned to the original vacancy, and did not submit an application."))void act("/api/owner/event",{action:"confirm_human_resume",task_id:t.task_id,pause_reason:String(t.outcome).replace("HUMAN_PAUSE:",""),verified:true,confirm_no_submission:true});}}>Resume verified live tab</button><p>Limited to the current bounded Railway run. If the browser closes or the pause expires, same-tab continuation is not available.</p></div>}{t.quarantine_available&&<p><button className="my-btn" disabled={busy} onClick={()=>{if(window.confirm("Only continue after verifying the original worker has terminated. Permanently block this vacancy from automated retries; keep its outcome uncertain and preserve its history. This does not confirm an application was submitted or not submitted."))void act("/api/owner/event",{action:"quarantine_uncertain",task_id:t.task_id,expected_updated_at:t.updated_at,worker_terminated:true,confirm_no_retry:true});}}>Quarantine failed vacancy (no retry)</button></p>}</article>)}
  <p>Only a live paused Railway worker can resume its existing tab. A closed or expired browser requires manual review; it is never silently restarted. The intervention link is short-lived, single-use and requires owner authentication; no public debugging port is exposed.</p></section>
- <section className="reference-panel" style={{marginBottom:16}}><h2>Exact-URL execution history</h2>
- {!event?.available?<p>Event queue not connected.</p>:event.tasks.length===0?<p>No event tasks recorded.</p>:<div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Vacancy</th><th>Origin</th><th>State</th><th>Outcome</th><th>Action</th></tr></thead><tbody>{event.tasks.map(t=><tr key={t.task_id}><td>{t.title} — {t.company}</td><td>{t.origin}</td><td>{t.state}</td><td>{t.outcome||"—"}</td><td>{["QUEUED","CLAIMED"].includes(t.state)&&!t.stop_requested?<button className="my-btn" disabled={busy} onClick={()=>void act("/api/owner/event",{action:"cancel",task_id:t.task_id})}>Stop</button>:"—"}</td></tr>)}</tbody></table></div>}
+ <section className="reference-panel ops-section"><div className="ops-title"><h2>Application execution history</h2><label>Filter <select aria-label="Filter application history" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All recent jobs</option><option value="QUEUED">Queued</option><option value="CLAIMED">Running</option><option value="DRY_RUN_READY">Review ready</option><option value="SUBMITTED">Submitted</option><option value="attention">Needs attention</option></select></label></div><p>Latest 100 records. Overview totals include the entire ledger.</p>
+ {!event?.available?<p>Event queue not connected.</p>:history.length===0?<p>No matching recent tasks.</p>:<div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Vacancy</th><th>Origin</th><th>State</th><th>Outcome</th><th>Action</th></tr></thead><tbody>{history.map(t=><tr key={t.task_id}><td>{t.title} — {t.company}</td><td>{t.origin}</td><td><StatusBadge status={t.state}/></td><td>{t.outcome||"—"}<br/><small>{new Date(t.updated_at*1000).toLocaleString()}</small></td><td>{["QUEUED","CLAIMED"].includes(t.state)&&!t.stop_requested?<button className="my-btn" disabled={busy} onClick={()=>void act("/api/owner/event",{action:"cancel",task_id:t.task_id})}>Stop</button>:"—"}</td></tr>)}</tbody></table></div>}
  </section>
- </>;
+ </div>;
 }
 type LocalState={runs?:Record<string,{status:string;human_verification?:boolean}>;portals?:string[]};
 type CDP=Record<string,{connected:boolean;port:number}>;
