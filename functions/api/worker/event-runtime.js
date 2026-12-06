@@ -32,7 +32,7 @@ async function apifyBudget(key){
  }catch{return {available:false,reason:'usage_unavailable'};}
 }
 async function auditRuntime(env){
- const rows=await env.DB.prepare("SELECT task_id,state,outcome,attempt,launch_started,lease_until,updated_at FROM event_application_tasks ORDER BY updated_at DESC LIMIT 30").all();
+ const rows=await env.DB.prepare("SELECT task_id,state,outcome,attempt,launch_started,lease_until,updated_at,json_extract(payload,'$.job_key') AS job_key,json_extract(payload,'$.title') AS title,json_extract(payload,'$.company') AS company,json_extract(payload,'$.source') AS source,json_extract(payload,'$.job_url') AS job_url,json_extract(payload,'$.target_url') AS target_url,json_extract(payload,'$.profile_platform') AS profile_platform,json_extract(payload,'$.freshness_basis') AS freshness_basis,json_extract(payload,'$.first_seen_at') AS first_seen_at FROM event_application_tasks ORDER BY updated_at DESC LIMIT 30").all();
  const grouped=await env.DB.prepare("SELECT state,COUNT(*) AS n FROM event_application_tasks GROUP BY state").all();
  const history=await env.DB.prepare("SELECT task_id,attempt,state,outcome,recorded_at FROM event_attempt_history ORDER BY id DESC LIMIT 50").all();
  if(!rows.success||!grouped.success||!history.success)return reply({detail:'Event ledger unavailable'},503);

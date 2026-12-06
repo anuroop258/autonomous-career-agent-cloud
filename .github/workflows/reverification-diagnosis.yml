@@ -1,0 +1,80 @@
+name: Read-only vacancy reverification diagnosis
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/reverification-diagnosis.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install cryptography python-dotenv requests google-genai
+      - name: Read exact failed vacancies and reproduce official verification without execution
+        env:
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          python - <<'PY'
+          import contextlib,io,json,os,sys,tempfile,time,urllib.request,urllib.error,zipfile
+          from pathlib import Path
+          sys.path.insert(0,str(Path('tools').resolve()))
+          from event_runtime_bootstrap import api,apply_engine_patch
+          origin='https://autonomous-career-agent-cloud.pages.dev'
+          ids={'5b9d9e25-47be-498a-a3f5-bf76822b601c','16432669-b674-4cf7-9ffa-5bd523a5362f'}
+          for _ in range(15):
+              code,d=api(origin+'/api/worker/event-runtime?audit=1',token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
+              rows=[x for x in d.get('tasks',[]) if x.get('task_id') in ids]
+              if code==200 and len(rows)==2 and all(x.get('job_key') for x in rows):break
+              if code in (401,403):raise SystemExit('Read denied')
+              time.sleep(10)
+          else:raise SystemExit('Diagnostic deployment not observed')
+          private=Path('private-data').resolve()
+          with tempfile.TemporaryDirectory() as tmp:
+              root=Path(tmp)
+              zipfile.ZipFile(private/'runner/engine-source.zip').extractall(root)
+              apply_engine_patch(private,root)
+              sys.path[:0]=[str(root),str(private/'runner')]
+              from discovery_service import restore_matcher
+              from jd_matcher import JDMatcher
+              from continuous_revalidation import revalidate_published
+              from tools.official_job_discovery import endpoint,fetch_json,parse
+              with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                  restore_matcher((private/'career-agent-private.enc').read_bytes(),os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'],root)
+                  (root/'role_config.json').write_bytes((private/'runner/role_config.json').read_bytes())
+                  matcher=JDMatcher(root)
+              cfg=json.loads((private/'runner/event_registry.json').read_text())
+              for row in rows:
+                  print('EXACT_FAILED_VACANCY',json.dumps(row,sort_keys=True))
+                  board=next(b for b in cfg['boards'] if row['job_key'].startswith(b['provider']+':'+b['board']+':'))
+                  url=endpoint(board['provider'],board['board'])
+                  try:
+                      raw=fetch_json(url)
+                      postings=parse(board['provider'],board['board'],board['company'],raw,set(board['approved_hosts']))
+                      current=next((p for p in postings if p['job_key']==row['job_key']),None)
+                      print('OFFICIAL_HTTP',json.dumps({'task_id':row['task_id'],'url':url,'status':200,'listed':current is not None,'identity_mismatches':[k for k in ('job_key','source','company','title','job_url','target_url') if current and current[k]!=row[k]]}))
+                      if current:
+                          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):match=matcher.match(current['title'],current['description'])
+                          print('OFFICIAL_POLICY',json.dumps({'task_id':row['task_id'],'location':current['location'],'employment_type':current.get('employment_type'),'published_at':current.get('published_at'),'match':{k:match.get(k) for k in ('score','eligible','experience_ok')}}))
+                      def cached(_):return raw
+                      revalidate_published(row,private/'runner/event_registry.json',None,matcher,fetch=cached)
+                      print('REVERIFICATION_NOW_PASSED',row['task_id'])
+                  except Exception as e:
+                      print('EXACT_REVERIFICATION_ERROR',json.dumps({'task_id':row['task_id'],'type':type(e).__name__,'http_status':getattr(e,'code',None),'reason':str(e)[:300]}))
+          print('READ_ONLY_COMPLETE: no enqueue, browser, resume, or submit')
+          PY
