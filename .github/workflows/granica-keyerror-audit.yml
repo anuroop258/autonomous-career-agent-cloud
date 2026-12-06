@@ -1,0 +1,53 @@
+name: Granica retained-review incident read-only trace
+on:
+  push:
+    branches: [audit/granica-keyerror-20261206]
+    paths: ['.github/workflows/granica-keyerror-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.repository == 'anuroop258/autonomous-career-agent-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: 1a21a8c5a3ca8c7d0e9ef935f37ce23037d633d9
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'cryptography>=42'
+      - name: Report only allowlisted traceback locations and receipt presence
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          python - <<'PY'
+          import io,os,re,json,zipfile
+          from pathlib import Path
+          from cryptography.fernet import Fernet
+          task='1a451144-9621-4e89-99fa-d35da04ba91e'
+          allowed_files={'company_fill.py','cloud_checkpoint.py','cloud_submit.py','runner.py','state.py','ai_form_engine.py','answer_ledger.py','company_website_agent.py','event_preview_worker.py','form_fallback.py','runtime.py','preview.py','adapters.py','native_handoff.py','profile.py','storage.py','human_intervention.py','os.py','_collections_abc.py'}
+          allowed_keys={'EVENT_APPROVED_HOSTS','CAREER_CHECKPOINT_TASK','CAREER_SUBMISSION_TASK','CAREER_SUBMISSION_LEASE','EVENT_WORKER_KEY','CAREER_OWNER_SUBMIT_META','task_id','lease','resume_lease','resume_url','original_url','phase','port','platform','target_id','id','resume','path','sha256','kind','identity','expected','status','label','why','title','company','description','target_url','job_url','fields','value','type','name','email','required','selector','text','options','answer','action'}
+          try:
+              cipher=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode('ascii'))
+              archive=zipfile.ZipFile(io.BytesIO(cipher.decrypt(Path('private-data/career-agent-private.enc').read_bytes())))
+              raw=cipher.decrypt(archive.read('cloud_private/diagnostics/'+task+'.enc')).decode('utf-8','replace')
+              frames=[]
+              for m in re.finditer(r'File "([^"\n]+)", line (\d+), in [^\n]+',raw):
+                  f=Path(m.group(1)).name
+                  if f in allowed_files:frames.append({'file':f,'line':int(m.group(2))})
+              keys=[]
+              for m in re.finditer(r"(?m)^KeyError: ['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\s*$",raw):
+                  keys.append(m.group(1) if m.group(1) in allowed_keys else 'UNLISTED_KEY')
+              receipt=any(n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('-receipt.enc') for n in archive.namelist())
+              print('INCIDENT_TRACE',json.dumps({'frames':frames[-30:],'key_errors':keys,'traceback_present':'Traceback (most recent call last):' in raw,'receipt_file_present':receipt}))
+          except Exception as exc:
+              print('INCIDENT_TRACE_UNAVAILABLE',type(exc).__name__)
+              raise SystemExit(1)
+          PY
