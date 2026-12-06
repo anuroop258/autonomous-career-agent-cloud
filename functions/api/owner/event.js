@@ -28,12 +28,18 @@ export async function onRequestGet({request,env}){
   const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
   const policy=ledger?await env.DB.prepare("SELECT enabled,daily_cap FROM event_submission_policy WHERE singleton=1").first():null;
   const retained=await readRetainedHealth(env.DB);
+  // Metadata only: a draft is available for the current attempt, not proof of submission.
+  const draftIds=new Set();
+  try{
+   const drafts=await env.DB.prepare("SELECT d.task_id FROM assistance_drafts d JOIN event_application_tasks t ON t.task_id=d.task_id AND t.lease=d.lease WHERE d.expires_at>? AND t.stop_requested=0 AND (t.state='ACTION_REQUIRED' OR (t.state='DRY_RUN_READY' AND t.outcome='READY_TO_SUBMIT'))").bind(Math.floor(Date.now()/1000)).all();
+   for(const d of drafts.results||[])draftIds.add(d.task_id);
+  }catch{} // Older deployments may not have created the draft table yet.
   const tasks=(data.tasks||[]).map(t=>{
    const p=JSON.parse(t.payload);
-   return {task_id:t.task_id,retained_browser:retained[t.task_id]||null,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
+   return {task_id:t.task_id,draft_available:draftIds.has(t.task_id),retained_browser:retained[t.task_id]||null,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
   // Aggregate the complete ledger, not just the latest 100 task cards. Do not expose private packet contents.
-  const groups=await env.DB.prepare("SELECT CASE WHEN state='BLOCKED' AND outcome='SUBMITTED' THEN 'SUBMITTED' ELSE state END AS state, COUNT(*) AS n FROM event_application_tasks GROUP BY 1").all();
+  const groups=await env.DB.prepare("SELECT CASE WHEN state='BLOCKED' AND outcome='SUBMITTED' THEN 'SUBMITTED' WHEN state='ACTION_REQUIRED' AND outcome='ATS_REVIEW_READY' AND stop_requested=0 THEN 'DRY_RUN_READY' ELSE state END AS state, COUNT(*) AS n FROM event_application_tasks GROUP BY 1").all();
   const counts=Object.fromEntries((groups.results||[]).filter(x=>typeof x.state==="string"&&Number.isInteger(x.n)&&x.n>=0).map(x=>[x.state,x.n]));
   let dispatch={schema_ready:false,continuous_ready:false,manual_ready:false,active:null,used_24h:null,daily_limit:null};
   try{
