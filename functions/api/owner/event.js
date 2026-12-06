@@ -45,6 +45,41 @@ export async function onRequestPost({request,env}){
  if(!configured(env))return reply({detail:"Event queue not configured"},503);
  let b;try{b=await request.json();}catch{return reply({detail:"Invalid JSON"},400);}
  if(!b||typeof b!=="object"||Array.isArray(b))return reply({detail:"Invalid request"},400);
+ // Master start authorizes the complete verified execution path in one owner action.
+ if(b.action==="start_master"||b.action==="stop_master"){
+  if(request.headers.get("Origin")!==new URL(request.url).origin)return reply({detail:"Incorrect origin"},403);
+  const db=env.DB,t=Math.floor(Date.now()/1000);
+  try{
+   if(b.action==="start_master"){
+    if(b.confirm_submit!==true||!Number.isInteger(b.daily_cap)||b.daily_cap<1||b.daily_cap>5||Object.keys(b).some(k=>!["action","confirm_submit","daily_cap"].includes(k)))return reply({detail:"Explicit submission authorization and daily limit required"},400);
+    if(!dispatchConfigured(env)||env.EVENT_AUTO_SUBMIT_ENABLED!=="1"||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Production discovery dispatch and submission must be configured"},409);
+    const [policy,control,active,unsafe]=await Promise.all([
+     db.prepare("SELECT singleton FROM event_submission_policy WHERE singleton=1").first(),
+     db.prepare("SELECT singleton FROM event_automation_control WHERE singleton=1").first(),
+     db.prepare(activeDispatchSql).first(),
+     db.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME'").first()
+    ]);
+    if(!policy||!control||!unsafe)return reply({detail:"Execution ledger unavailable"},503);
+    if(active?.state==="blocked"||unsafe.n)return reply({detail:"Existing execution requires reconciliation"},409);
+    await db.batch([
+     db.prepare("UPDATE event_submission_policy SET enabled=1,daily_cap=?,updated_at=? WHERE singleton=1").bind(b.daily_cap,t),
+     db.prepare("UPDATE event_automation_control SET enabled=1,updated_at=? WHERE singleton=1").bind(t)
+    ]);
+    let dispatch=null;try{dispatch=await(await wake(env)).json();}catch{dispatch={status:"wake_unavailable"};}
+    return reply({enabled:true,submission_enabled:true,daily_cap:b.daily_cap,dispatch});
+   }
+   if(Object.keys(b).some(k=>k!=="action"))return reply({detail:"Invalid stop request"},400);
+   // Stop all event execution, including owner URL batches. Preserve discovered
+   // queued vacancies, but cancel explicit queued URLs and revoke final action.
+   await db.batch([
+    db.prepare("UPDATE event_automation_control SET enabled=0,updated_at=? WHERE singleton=1").bind(t),
+    db.prepare("UPDATE event_submission_policy SET enabled=0,updated_at=? WHERE singleton=1").bind(t),
+    db.prepare("UPDATE event_application_tasks SET stop_requested=1,updated_at=? WHERE state='CLAIMED'").bind(t),
+    db.prepare("UPDATE event_application_tasks SET state='CANCELLED',stop_requested=1,updated_at=? WHERE origin='manual' AND state='QUEUED'").bind(t)
+   ]);
+   return reply({enabled:false,submission_enabled:false});
+  }catch{return reply({detail:"Master control acknowledgement unavailable; refresh status"},503);}
+ }
  if(b.action==="set_continuous"&&typeof b.enabled==="boolean"&&Object.keys(b).every(k=>["action","enabled"].includes(k))){
   if(b.enabled&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1")return reply({detail:"Native and event workers require shared execution fencing before simultaneous enablement"},409);
   return gateway(request,env,b);

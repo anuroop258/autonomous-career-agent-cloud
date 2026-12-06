@@ -26,7 +26,7 @@ export default function OperationalControls({password,tasks,native,portalSession
  const pendingLoad=useRef(false);const alive=useRef(true);const generation=useRef(0);
  const opening=useRef(false);
  const [maxJobs,setMaxJobs]=useState(1);
- const [submissionCap,setSubmissionCap]=useState(1);
+ const [submissionCap,setSubmissionCap]=useState(5);
  const headers={"X-Automation-Password":password};
  async function load(force=false){if(pendingLoad.current&&!force)return;const version=++generation.current;pendingLoad.current=true;try{const result=await jsonReq<EventState>("/api/owner/event",headers);if(alive.current&&generation.current===version){setEvent(result);setUpdated(Date.now());}}catch(e){if(alive.current&&generation.current===version)setEvent({available:false,manual_enabled:false,continuous:null,tasks:[],reason:e instanceof Error?e.message:String(e)});}finally{if(generation.current===version)pendingLoad.current=false;}}
  useEffect(()=>{alive.current=true;void load(true);const id=window.setInterval(()=>{if(!document.hidden)void load();},5000);return()=>{alive.current=false;generation.current++;pendingLoad.current=false;window.clearInterval(id);};},[password]);
@@ -114,7 +114,7 @@ export default function OperationalControls({password,tasks,native,portalSession
  {err&&<ErrorBanner message={err}/>}
  {message&&<p role="status">{message}</p>}
  <section className="ops-overview reference-panel">
- <div className="ops-title"><div><span className="ops-eyebrow">CLOUD OPERATIONS</span><h2>Autonomous CareerAgent</h2><p>Discover, match, prepare and fill eligible vacancies.</p></div><StatusBadge status={status}/></div>
+ <div className="ops-title"><div><span className="ops-eyebrow">CLOUD OPERATIONS</span><h2>Autonomous CareerAgent</h2><p>Discover, match, tailor, fill and submit eligible supported vacancies in the cloud.</p></div><StatusBadge status={status}/></div>
  <div className="ops-metrics">{[["Queued",n("QUEUED")],["Running",n("CLAIMED")],["Review ready",n("DRY_RUN_READY")],["Submitted",n("SUBMITTED")],["Needs attention",n("ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED")]].map(([label,value])=><div className="ops-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
  <div className="ops-current"><div><span className="ops-eyebrow">CURRENT JOB</span><strong>{current?`${current.title} · ${current.company}`:dispatch?.active?"Dispatch "+dispatch.active.state:"No active application"}</strong><p>{current?(current.outcome||"Worker has claimed the job; detailed form steps are not reported yet."):"Counts are from the execution ledger, not estimated progress."}</p></div><button className="my-btn" type="button" disabled={busy||!current} onClick={()=>void watchBrowser()}>Open current running tab</button></div>
  <div className="ops-readiness"><span>Discovery: {c?.health?.find(h=>h.service==="discovery")?.fresh?"Heartbeat received":"No fresh heartbeat"}</span><span>Dispatch: {dispatch?.continuous_ready?"Configured":"Disabled / unavailable"}</span><span>24-hour runs: {dispatch?.used_24h??"—"} / {dispatch?.daily_limit??"—"}</span><span>Updated: {updated?new Date(updated).toLocaleTimeString():"—"}</span></div>
@@ -122,15 +122,15 @@ export default function OperationalControls({password,tasks,native,portalSession
  </section>
  <section className="reference-panel ops-section">
  <div className="ops-title"><h2>Master automation controls</h2><StatusBadge status={c?.enabled?"ON requested":"OFF"}/></div>
- {!dispatch?.continuous_ready&&<p className="ops-warning">Automatic dispatch is not configured in production. Starting discovery alone does not launch application workers.</p>}
+ {!dispatch?.continuous_ready&&<p className="ops-warning">Automatic dispatch is not configured in production. Cloud execution cannot start until the production dispatcher is configured.</p>}
  {dispatch?.active?.state==="blocked"&&<p className="ops-warning">A previous dispatch needs reconciliation. No automatic retry will be attempted.</p>}
  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
- <button className="my-btn dark" disabled={busy||!event?.available||!dispatch?.continuous_ready||c?.enabled===true} onClick={()=>{if(window.confirm("Start continuous discovery and execution using the current submission policy?"))void act("/api/owner/event",{action:"set_continuous",enabled:true});}}>Start cloud automation</button>
- <button className="my-btn" disabled={busy||!event?.available||!c?.enabled} onClick={()=>void act("/api/owner/event",{action:"set_continuous",enabled:false})}>Stop cloud automation</button>
+ <button className="my-btn dark" disabled={busy||!event?.available||!dispatch?.continuous_ready||!event.submission?.available||c?.enabled===true&&event.submission.enabled} onClick={()=>{if(window.confirm("Start autonomous cloud discovery, resume tailoring, form filling and verified submission for eligible supported jobs, up to the selected daily limit?"))void act("/api/owner/event",{action:"start_master",confirm_submit:true,daily_cap:submissionCap});}}>Start cloud automation</button>
+ <button className="my-btn" disabled={busy||!event?.available||(!c?.enabled&&!event.submission?.enabled&&!dispatch?.active&&!event.tasks.some(t=>["QUEUED","CLAIMED"].includes(t.state)&&t.origin==="manual"))} onClick={()=>void act("/api/owner/event",{action:"stop_master"})}>Stop cloud automation</button>
  </div>
  {event?.submission?.available&&<div style={{marginTop:12}}><strong>Verified automatic submission</strong><p>{event.submission.enabled?"Enabled":"Disabled"} — independently verified Ashby, Lever and Greenhouse jobs only, including explicitly authorized URL queue jobs. Requires a tailored resume, exact form checks and a confirmed receipt. Other routes stay fill-only.</p><label>Daily application limit <select value={submissionCap} onChange={e=>setSubmissionCap(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label><button className="my-btn dark" disabled={busy||event.submission.enabled} onClick={()=>{if(window.confirm("Authorize the existing engine to submit independently verified eligible jobs, up to the selected limit, using your verified profile and tailored resume?"))void act("/api/submission-intent",{action:"set_policy",enabled:true,daily_cap:submissionCap,confirm:true});}}>Enable submission</button><button className="my-btn" disabled={busy||!event.submission.enabled} onClick={()=>void act("/api/submission-intent",{action:"set_policy",enabled:false,daily_cap:submissionCap,confirm:true})}>Disable submission</button></div>}
  <p>Live Chrome is optional; closing its viewer does not stop an autonomous task.</p>
- {!event?.submission?.available&&<p className="ops-warning">Automatic submission is unavailable in the current deployment. No real submission is enabled by these controls.</p>}
+ {!event?.submission?.available&&<p className="ops-warning">Automatic submission is unavailable in the current deployment. Start requires the production submission configuration.</p>}
  <p>{event?.reason||"Stop pauses continuous work only; manual portal tasks remain separate."}</p>
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
