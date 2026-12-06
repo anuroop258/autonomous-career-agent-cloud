@@ -1,0 +1,30 @@
+name: Current reconciliation read-only audit
+on:
+  push:
+    branches: [audit/current-reconciliation-20261206]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read current dispatch and task evidence without launching any application
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          for flag,mode in [('dispatch_audit','read_only_dispatch_audit'),('audit','read_only_reconciliation')]:
+              url='https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?'+flag+'=1'
+              req=urllib.request.Request(url,headers={'X-API-Key':os.environ['CONTROL_KEY'],'User-Agent':'CareerAgent-read-only-audit'})
+              with opener.open(req,timeout=60) as r:d=json.loads(r.read(200000))
+              assert d['mode']==mode and d['applications_enabled'] is False
+              if flag=='dispatch_audit':
+                  print('DISPATCH_AUDIT',json.dumps(d['diagnostic'],sort_keys=True))
+              else:
+                  print('TASK_AUDIT',json.dumps({'counts':d['counts'],'tasks':d['tasks'],'attempt_history':d['attempt_history']},sort_keys=True))
+          PY
