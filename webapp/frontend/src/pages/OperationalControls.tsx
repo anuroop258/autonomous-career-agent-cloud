@@ -8,7 +8,7 @@ const titles:Record<Portal,string>={naukri:"Naukri",indeed:"Indeed",linkedin:"Li
 type Task={task_id:string;portal:string;status:string;operation:string};
 type EventTask={task_id:string;title:string;company:string;state:string;outcome:string|null;origin:string;target_url:string;stop_requested:boolean;updated_at:number;quarantine_available?:boolean;profile_platform?:string;live_human_pause?:boolean;retained_browser?:{available:boolean;last_seen:number;expires_at:number;reason:string}|null};
 type BatchResult={url:string;state:string;previous_state?:string;outcome?:string|null};
-type EventState={counts?:Record<string,number>;dispatch?:{schema_ready:boolean;continuous_ready:boolean;manual_ready:boolean;active:null|{state:string};used_24h:number|null;daily_limit:number|null};submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
+type EventState={dispatch_diagnostic?:null|{counts:Record<string,number>;reasons:string[]};counts?:Record<string,number>;dispatch?:{schema_ready:boolean;continuous_ready:boolean;manual_ready:boolean;active:null|{state:string};used_24h:number|null;daily_limit:number|null};submission?:null|{available:boolean;enabled:boolean;daily_cap:number};available:boolean;reason?:string;manual_enabled:boolean;owner_url_batch_enabled?:boolean;continuous:null|{enabled:boolean;operational:boolean;health:{service:string;state:string;fresh:boolean;detail:string}[]};tasks:EventTask[]};
 const active=(s:string)=>["queued","running","stopping"].includes(s);
 const loopback=["localhost","127.0.0.1","[::1]"].includes(window.location.hostname);
 export const isLocalWorkspace=loopback;
@@ -80,11 +80,13 @@ export default function OperationalControls({password,tasks,native,portalSession
   finally{opening.current=false;setBusy(false);}
  }
  const c=event?.continuous;const dispatch=event?.dispatch;
+ const blockers=(event?.dispatch_diagnostic?.reasons||[]).filter(r=>!['NO_READY_VACANCY','CONTINUOUS_STOPPED','APPLICATION_CLAIMED','DISPATCH_ACTIVE'].includes(r));
+ const blockerLabels:Record<string,string>={UNKNOWN_APPLICATION_OUTCOME:'An earlier application has an unconfirmed outcome',EXPIRED_APPLICATION_LEASE:'An application lease expired',NATIVE_EXECUTION_ACTIVE:'A native portal execution owns the browser lane',VISIBLE_EXECUTION_ACTIVE:'A browser preview owns the execution lane',DISPATCH_RECONCILIATION_REQUIRED:'A dispatch needs reconciliation',DAILY_DISPATCH_LIMIT_REACHED:'Rolling 24-hour execution limit reached',MANUAL_QUEUE_NOT_READY:'A manual URL is not ready for execution',DISPATCH_NOT_CONFIGURED:'Cloud dispatch is not configured'};
  const counts=event?.available?event.counts:undefined;
  const n=(...states:string[])=>counts?states.reduce((sum,s)=>sum+(counts[s]||0),0):"—";
  const current=event?.tasks.find(t=>t.state==="CLAIMED");
  const history=(event?.tasks||[]).filter(t=>filter==="all"||filter==="attention"&&["ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED"].includes(t.state)||filter===t.state);
- const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
+ const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled&&blockers.length?"Execution blocked":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
  const urlQueueReady=event?.available===true&&event.owner_url_batch_enabled===true&&dispatch?.manual_ready===true;
  async function launchExactUrl(submit=false){
   if(opening.current||busy||!url.trim())return;
@@ -130,6 +132,8 @@ export default function OperationalControls({password,tasks,native,portalSession
  </section>
  <section className="reference-panel ops-section" hidden={view!=="Overview"}>
  <div className="ops-title"><h2>Master automation controls</h2><StatusBadge status={c?.enabled?"ON requested":"OFF"}/></div>
+ {blockers.length>0&&<div className="ops-warning" role="status"><strong>Execution blockers</strong><ul>{blockers.map(r=><li key={r}>{blockerLabels[r]||r}</li>)}</ul><p>These are live ledger checks, not estimated progress.</p></div>}
+ {event?.dispatch_diagnostic&&<p>Ready discovered jobs: {event.dispatch_diagnostic.counts.continuous_ready??"—"} · Ready manual jobs: {event.dispatch_diagnostic.counts.manual_ready??"—"} · Uncertain outcomes: {event.dispatch_diagnostic.counts.unknown_outcomes??"—"}</p>}
  {!dispatch?.continuous_ready&&<p className="ops-warning">Automatic dispatch is not configured in production. Cloud execution cannot start until the production dispatcher is configured.</p>}
  {dispatch?.active?.state==="blocked"&&<p className="ops-warning">A previous dispatch needs reconciliation. No automatic retry will be attempted.</p>}
  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>

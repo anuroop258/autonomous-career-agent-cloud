@@ -2,6 +2,7 @@ import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.j
 // Existing integration-key protection comes from _middleware. This is fill-only.
 import {handle,normalize} from '../../_lib/event_delivery_preview.js';
 import {samePosting} from '../../_lib/owner_url_batch.js';
+import {dispatchDiagnostics} from '../../_lib/continuous_dispatch.js';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 function runtime(env){
  if(env.EVENT_PREVIEW_ENABLED!=='1'||!env.DB||String(env.EVENT_OWNER_KEY||'').length<32||String(env.EVENT_WORKER_KEY||'').length<32||env.EVENT_OWNER_KEY===env.EVENT_WORKER_KEY)throw Error('Independent event credentials are not ready');
@@ -80,6 +81,11 @@ export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
   const query=new URL(request?.url||'https://autonomous-career-agent-cloud.pages.dev');
+  if(query.searchParams.get('dispatch_audit')==='1'){
+   const diagnostic=await dispatchDiagnostics(env);
+   if(!diagnostic)return reply({detail:'Dispatch diagnostic unavailable'},503);
+   return reply({mode:'read_only_dispatch_audit',applications_enabled:false,diagnostic});
+  }
   if(query.searchParams.get('audit')==='1')return await auditRuntime(env);
   const origin=runtime(env);
   if(query.searchParams.get('provider')==='apify'){
