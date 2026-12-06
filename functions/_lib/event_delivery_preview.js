@@ -23,7 +23,7 @@ export async function normalize(job,env){
  // Explicit trusted owner attestation; not a claim that this gateway fetched the vacancy.
  if(job.eligible!==true||job.verified!==true)throw Error('verification and eligibility required');
  const p={schema_version:1,source:job.source,event_id:job.event_id,job_key:job.job_key,title:job.title,company:job.company,job_url:validUrl(job.job_url,hosts),target_url:validUrl(job.target_url,hosts),profile_platform:job.profile_platform,first_seen_at:job.first_seen_at,verified_at:job.verified_at,mode:'dry_run'};
- if(['published_at','bounded_new_listing'].includes(job.freshness_basis))p.freshness_basis=job.freshness_basis;
+ if(['published_at','bounded_new_listing','active_listing'].includes(job.freshness_basis))p.freshness_basis=job.freshness_basis;
  return p;
 }
 async function body(request){const raw=await request.text();if(raw.length>24000)throw Error('request too large');return JSON.parse(raw);}
@@ -93,7 +93,7 @@ export async function handle({request,env},role){
   // identity conflicts even when simultaneous requests race.
   await db.batch([
    stmt(`INSERT OR IGNORE INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin)
-     SELECT ?,?,?,?,'QUEUED',?,?,? WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND NOT EXISTS(SELECT 1 FROM event_application_receipts WHERE source=? AND event_id=?)`,id,p.job_key,payload,hash,t,t,origin,origin,p.source,p.event_id),
+     SELECT ?,?,?,?,'QUEUED',?,?,? WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND NOT EXISTS(SELECT 1 FROM event_application_receipts WHERE source=? AND event_id=?) AND (?<>'active_listing' OR NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('QUEUED','CLAIMED','UNKNOWN_OUTCOME')))`,id,p.job_key,payload,hash,t,t,origin,origin,p.source,p.event_id,p.freshness_basis||''),
    stmt(`INSERT OR IGNORE INTO event_application_receipts(source,event_id,job_key,payload_hash)
      SELECT ?,?,?,? FROM event_application_tasks WHERE (?='manual' OR EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) AND job_key=? AND json_extract(payload,'$.target_url')=? AND json_extract(payload,'$.job_url')=? AND json_extract(payload,'$.profile_platform')=?`,p.source,p.event_id,p.job_key,hash,origin,p.job_key,p.target_url,p.job_url,p.profile_platform)
   ]);
