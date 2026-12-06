@@ -119,3 +119,17 @@ test('continuous-only claim never consumes manual work, even with both queued',a
  await f.call('worker',{action:'finish',outcome:'JOB_REVERIFICATION_FAILED',...x});
  assert.equal((await f.call('worker',{action:'claim',worker:'manual'})).body.task.task_id,manual.body.task_id);
 });
+
+test('parked official task can reverify only after exact owner-authorized continuation',async()=>{
+ const f=fixture();const a=await f.call('owner',{action:'enqueue',job:f.job});const c=(await f.call('worker',{action:'claim',worker:'fixture'})).body.task;
+ const x={task_id:c.task_id,lease:c.lease};const verify={action:'reverify',...x,verified_at:new Date().toISOString()};
+ assert.equal((await f.call('worker',verify)).status,409);
+ f.env.EVENT_OWNER_URL_BATCH_ENABLED='1';
+ const payload=JSON.parse(c.payload);payload.parked_resume=true;payload.owner_authorized_fill=true;
+ f.db.prepare("UPDATE event_application_tasks SET payload=? WHERE task_id=?").run(JSON.stringify(payload),c.task_id);
+ assert.equal((await f.call('worker',verify)).status,409);
+ f.db.prepare("UPDATE event_application_tasks SET resume_lease='original-lease' WHERE task_id=?").run(c.task_id);
+ assert.equal((await f.call('worker',verify)).status,200);
+ assert.equal((await f.call('worker',{action:'begin',...x})).status,200);
+ assert.equal((await f.call('worker',verify)).status,409);
+});
