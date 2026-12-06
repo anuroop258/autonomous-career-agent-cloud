@@ -12,14 +12,15 @@ const noIntent="NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE task_id=
 const idle="NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='CLAIMED' OR (state='UNKNOWN_OUTCOME' AND task_id<>'"+TASK+"')) AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping')) AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))";
 const target="task_id='"+TASK+"' AND origin='continuous' AND state='UNKNOWN_OUTCOME' AND outcome='UNKNOWN' AND attempt=1 AND launch_started=1 AND lease IS NOT NULL AND lease_until<=?";
 const dispatch="dispatch_id='"+DISPATCH+"' AND workflow_run_id='"+RUN+"' AND scope='continuous' AND state='blocked' AND result='review_required'";
-const repaired="EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id='"+TASK+"' AND state='BLOCKED' AND outcome='RESUME_TAILORING_REQUIRED' AND stop_requested=1) AND EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE dispatch_id='"+DISPATCH+"' AND state='finished' AND result='verified_prefill_failure_no_retry')";
-const condition="EXISTS(SELECT 1 FROM event_application_tasks WHERE "+target+") AND EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE "+dispatch+") AND "+noIntent+" AND "+idle;
+const repaired="EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id='"+TASK+"' AND state='BLOCKED' AND outcome IN ('RESUME_TAILORING_REQUIRED','SUBMISSION_UNCERTAIN') AND stop_requested=1) AND EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE dispatch_id='"+DISPATCH+"' AND state='finished' AND result='verified_prefill_failure_no_retry')";
+const quarantined="task_id='"+TASK+"' AND origin='continuous' AND state='BLOCKED' AND outcome='SUBMISSION_UNCERTAIN' AND stop_requested=1 AND attempt=1 AND launch_started=1 AND lease IS NOT NULL AND lease_until<=?";
+const condition="EXISTS(SELECT 1 FROM event_application_tasks WHERE ("+target+") OR ("+quarantined+")) AND EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE "+dispatch+") AND "+noIntent+" AND "+idle;
 export async function repair(db,t){
- const guard=db.prepare("SELECT CASE WHEN "+condition+" THEN 1 ELSE json('invalid') END AS allowed").bind(t);
+ const guard=db.prepare("SELECT CASE WHEN "+condition+" THEN 1 ELSE json('invalid') END AS allowed").bind(t,t);
  const a=db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='RESUME_TAILORING_REQUIRED',stop_requested=1,updated_at=? WHERE "+target).bind(t,t);
  const b=db.prepare("UPDATE event_continuous_dispatch SET state='finished',result='verified_prefill_failure_no_retry',updated_at=? WHERE "+dispatch).bind(t);
  const results=await db.batch([guard,a,b]);
- if(results.length!==3||results.some(r=>!r.success)||results[1].meta?.changes!==1||results[2].meta?.changes!==1)throw Error('repair unconfirmed');
+ if(results.length!==3||results.some(r=>!r.success)||![0,1].includes(results[1].meta?.changes)||results[2].meta?.changes!==1)throw Error('repair unconfirmed');
 }
 export async function onRequest({request,env}){
  if(new URL(request.url).origin!==ORIGIN)return reply({detail:'Production only'},403);
@@ -29,7 +30,7 @@ export async function onRequest({request,env}){
   const db=env.DB,t=Math.floor(Date.now()/1000);
   const done=await db.prepare("SELECT CASE WHEN "+repaired+" THEN 1 ELSE 0 END AS n").first();
   if(done?.n===1)return reply({revision:REVISION,repaired:true});
-  const gate=await db.prepare("SELECT CASE WHEN "+condition+" THEN 1 ELSE 0 END AS n").bind(t).first();
+  const gate=await db.prepare("SELECT CASE WHEN "+condition+" THEN 1 ELSE 0 END AS n").bind(t,t).first();
   if(request.method==='GET')return reply({revision:REVISION,repaired:false,ledger_ready:gate?.n===1});
   if(request.method!=='POST')return reply({detail:'Method not allowed'},405);
   const raw=await request.text();if(raw.length>150)return reply({detail:'Invalid confirmation'},400);
