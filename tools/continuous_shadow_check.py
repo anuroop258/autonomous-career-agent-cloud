@@ -38,7 +38,7 @@ def main(private_dir):
             restore_matcher((private_dir/'career-agent-private.enc').read_bytes(),os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'],root)
             shutil.copyfile(private_dir/'runner'/'role_config.json',root/'role_config.json')
             matcher=JDMatcher(root)
-        stats=Counter();reject=Counter();board_stats=[]
+        stats=Counter();reject=Counter();active_reject=Counter();board_stats=[]
         inbox=Inbox(str(root/'shadow.sqlite'))
         try:
             for board in cfg['boards']:
@@ -56,6 +56,13 @@ def main(private_dir):
                             event,reason=candidate_event(row,now.isoformat(),matcher,cfg['policy'],now)
                         if event:stats['shadow_policy_matches']+=1
                         else:reject[reason]+=1
+                        if cfg['policy'].get('verified_active_fallback') is True:
+                            with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                                active_event,active_reason=candidate_event(row,now.isoformat(),matcher,cfg['policy'],now,active_listing=True)
+                            if active_event:
+                                stats['active_policy_matches']+=1
+                                stats['active_matches_with_publication' if row.get('published_at') else 'active_matches_without_publication']+=1
+                            else:active_reject[active_reason]+=1
                 except Exception as exc:
                     stats['boards_failed']+=1
                     status.update(status='failed',error_type=type(exc).__name__,http_status=getattr(exc,'code',None))
@@ -63,7 +70,7 @@ def main(private_dir):
                 time.sleep(1)
             stats['baseline_new_candidates']=len(inbox.pending())
         finally:inbox.db.close()
-        print('LIVE_DISCOVERY_SHADOW',json.dumps({'counts':stats,'policy_rejections':reject,'boards':board_stats,'baseline_only':True,'enqueued':0,'applications_submitted':0,'browser_launched':False},sort_keys=True))
+        print('LIVE_DISCOVERY_SHADOW',json.dumps({'counts':stats,'policy_rejections':reject,'active_policy_rejections':active_reject,'boards':board_stats,'baseline_only':True,'enqueued':0,'applications_submitted':0,'browser_launched':False},sort_keys=True))
         # Production audit is read-only; no /execute request and no provider actor.
         try:
             code,audit=api(ORIGIN+'/api/worker/event-runtime?audit=1',token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
