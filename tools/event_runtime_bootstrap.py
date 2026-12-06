@@ -89,6 +89,22 @@ class ManualTargetRejected(RuntimeError):
   self.status=status
   super().__init__(status)
 
+def verified_candidate(row):
+ stamp=datetime.now(timezone.utc).isoformat()
+ candidate={k:row[k] for k in ('source','job_key','title','company','job_url','target_url')}
+ # The existing dry-run gateway requires eligible/verified true. For the owner
+ # exact-URL path eligibility here means authorized for filling, not JD matching.
+ candidate.update(schema_version=1,event_id='manual-verified-'+row['job_key'],profile_platform='naukri',first_seen_at=stamp,verified_at=stamp,eligible=True,verified=True)
+ return candidate
+
+def exact_manual_candidate(row,wanted,identity,prior,root,excluded):
+ # Match both official URLs. Never select another vacancy on the same board.
+ if posting_identity(row.get('job_url'),identity)!=wanted or posting_identity(row.get('target_url'),identity)!=wanted:return None
+ if row['company'].strip().casefold() in {x.strip().casefold() for x in excluded}:raise ManualTargetRejected('manual_target_excluded')
+ candidate=verified_candidate(row)
+ if prior(root,candidate):raise ManualTargetRejected('manual_already_applied')
+ return candidate
+
 def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusions=()):
  from cryptography.fernet import Fernet
  with tempfile.TemporaryDirectory(prefix='career-verified-role-') as tmp:
@@ -111,7 +127,8 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
   cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
   boards=list(board_registry(cfg,visible))
   if wanted and not any((b['provider'],b['board'])==wanted[:2] for b in boards):raise ManualTargetRejected('unregistered_board')
-  matcher=JDMatcher(root)
+  if wanted and not visible:raise ManualTargetRejected('unsupported_job_url')
+  matcher=None if wanted else JDMatcher(root)
   import re
   stats=dict(boards_ok=0,boards_failed=0,listings=0,location_pass=0,matcher_pass=0,full_time_pass=0,prior_application=0,prior_event_task=0)
   candidates=[]
@@ -127,9 +144,14 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
    except Exception:stats['boards_failed']+=1;continue
    stats['boards_ok']+=1;stats['listings']+=len(rows)
    for row in rows:
-    if wanted and (posting_identity(row['job_url'],identity)!=wanted or posting_identity(row['target_url'],identity)!=wanted):continue
-    if visible and not wanted and selection_blocked(row,exclusions,identity):stats['prior_event_task']+=1;continue
-    if visible and any(i in str(row.get('target_url','')).lower() for i in ('3763c791-a387-4078-9ca4-00cbfbf9b1a6','4994f7fc-b974-420f-9823-32d6c493f5c2','41af4efa-a550-484e-afde-a9f5f3807eca')):continue
+    if wanted:
+     candidate=exact_manual_candidate(row,wanted,identity,prior_application,root,cfg['policy']['excluded_companies'])
+     if candidate:
+      stats['eligible_candidates']=1;stats['eligible_companies']=1;stats['owner_exact_fill']=1
+      return candidate,stats
+     continue
+    # Use authoritative history for automatic selection; no hardcoded vacancy bans.
+    if visible and selection_blocked(row,exclusions,identity):stats['prior_event_task']+=1;continue
     if not any(re.search(r'(?<!\w)'+re.escape(loc.casefold())+r'(?!\w)',row['location'].casefold()) for loc in cfg['policy']['locations']):continue
     if row['company'].casefold() in {x.casefold() for x in cfg['policy']['excluded_companies']}:continue
     stats['location_pass']+=1
@@ -147,13 +169,12 @@ def select_candidate(private_dir,bundle,key,visible=False,job_url=None,exclusion
      if employment!='fulltime' or re.search(r'\b(?:intern|internship|volunteer)\b',row['title'],re.I) or re.search(r'\b(?:unpaid|no stipend|unremunerated)\b',row['description'],re.I):continue
      kind='full_time'
     stats['paid_internships' if kind=='paid_internship' else 'full_time_pass']+=1
-    stamp=datetime.now(timezone.utc).isoformat()
-    candidate={k:row[k] for k in ('source','job_key','title','company','job_url','target_url')}
-    candidate.update(schema_version=1,event_id='manual-verified-'+row['job_key'],profile_platform='naukri',first_seen_at=stamp,verified_at=stamp,eligible=True,verified=True)
+    candidate=verified_candidate(row)
     if prior_application(root,candidate):stats['prior_application']+=1;continue
     if wanted or not visible:return candidate,stats
     candidates.append((candidate,float(result['score']),published_time(row,meta)))
    if not visible or wanted:time.sleep(.5)
+  if wanted and not stats['boards_failed']:raise ManualTargetRejected('manual_target_not_listed')
   stats['eligible_candidates']=len(candidates)
   stats['eligible_companies']=len({c[0]['company'].casefold() for c in candidates})
   return choose_candidate(candidates,exclusions),stats
