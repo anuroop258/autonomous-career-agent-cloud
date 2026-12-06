@@ -44,7 +44,7 @@ jobs:
           key=os.environ.get('CONTROL_KEY','')
           if len(key)<32:raise SystemExit('Existing control credential unavailable; no writes')
           url='https://autonomous-career-agent-cloud.pages.dev/api/worker/migration-autonomy'
-          revision='020-submission-intents+022+023-v1'
+          revision='020-submission-intents+022+023-v2'
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*a,**k):return None
           opener=urllib.request.build_opener(NoRedirect())
@@ -65,7 +65,7 @@ jobs:
               print('Release schema already verified; no writes')
               raise SystemExit(0)
           if state.get('state')!='absent' or state.get('flags_paused') is not True or state.get('idle') is not True:
-              raise SystemExit('Unexpected schema or active execution; no writes')
+              raise SystemExit('Migration blocked: state='+str(state.get('state'))+' flags_paused='+str(state.get('flags_paused'))+' idle='+str(state.get('idle'))+'; no writes')
           code,result=call({'revision':revision,'confirm':'ADD_ONLY'})
           if code!=200 or result.get('verified') is not True:
               raise SystemExit('Migration response unverified; inspect before retry; HTTP '+str(code))
