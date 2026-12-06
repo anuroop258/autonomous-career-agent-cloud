@@ -1,0 +1,35 @@
+name: Latest application recovery evidence audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/latest-recovery-audit.yml'
+      - 'tools/audit_latest_recovery.py'
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/latest-recovery-20261206'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install cryptography
+      - name: Read only redacted failure and review evidence
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          for task in ad257030-0c4a-4089-ab05-b8484cc79477 1a451144-9621-4e89-99fa-d35da04ba91e; do
+            AUDIT_TASK_ID="$task" python tools/audit_latest_recovery.py
+          done
