@@ -212,17 +212,24 @@ def preserve_state_conflict(repo,token,result,updated):
  print('NEWER_STATE_PRESERVED_CONFLICT_COPY',code)
 
 HUMAN_REQUIRED_OUTCOMES=frozenset(('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK'))
-REVIEW_OUTCOMES=frozenset(('READY_TO_SUBMIT','ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','RESUME_TAILORING_REQUIRED'))
+# Exact terminal state/outcome combinations from event_delivery_preview.js.
+# Intentionally exclude TIMEOUT, FAILED, ambiguous navigation, uncertain
+# submission and any unrecognized outcomes. Those need reconciliation.
+REVIEW_OUTCOMES=frozenset(('ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','MANUAL_DISCLOSURES'))
+KNOWN_NON_SUBMIT_FAILURES=frozenset(('QUESTION_UNRESOLVED','FORM_NOT_READY','RESUME_TAILORING_REQUIRED','RESUME_REQUIRED','RESUME_UPLOAD_FAILED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','APPLY_BUTTON_NOT_FOUND','JOB_EXPIRED','ATS_PREVIEW_DISABLED','ATS_SUBMISSION_DISABLED'))
 
 def can_release_review_task(result,updated):
- # A completed non-submitting attempt is not an unresolved submission.
- # Release the dispatch only after its encrypted state has been persisted.
- # A CAPTCHA still needs the owner; never silently retry that vacancy.
- if result.get('applications_submitted')!=0 or not updated:return False
- if result.get('status') in ('UNKNOWN_OUTCOME','STATE_PERSISTENCE_INCOMPLETE','CLAIMED','QUEUED'):return False
- outcome=result.get('outcome')
- if outcome in HUMAN_REQUIRED_OUTCOMES:return result.get('status')=='ACTION_REQUIRED'
- return outcome in REVIEW_OUTCOMES
+ # Release only after the caller has verified and persisted encrypted state.
+ # Never treat incomplete persistence, an uncertain outcome or a nonzero
+ # submission count as a per-vacancy failure. Never retry the same vacancy.
+ if type(result.get('applications_submitted')) is not int or result['applications_submitted']!=0 or not updated:return False
+ if result.get('capture_warnings') and any(str(w).startswith('SNAPSHOT_INCOMPLETE') for w in result['capture_warnings']):return False
+ status,outcome=result.get('status'),result.get('outcome')
+ if status=='ACTION_REQUIRED':return outcome in HUMAN_REQUIRED_OUTCOMES|REVIEW_OUTCOMES
+ if status=='DRY_RUN_READY':return outcome=='READY_TO_SUBMIT'
+ if status=='BLOCKED':return outcome in KNOWN_NON_SUBMIT_FAILURES
+ if status=='CANCELLED':return outcome=='CANCELLED'
+ return False
 
 def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if job_url and (not workspace_id or dispatch_id):raise ValueError('Exact URL requires owner workspace')
@@ -299,7 +306,8 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   # A known prelaunch stop did not modify private state; every browser outcome requires persisted state.
   if result.get('outcome')=='SOURCE_UNAVAILABLE' and result.get('status') in ('QUEUED','BLOCKED') and not updated:return 0
   if result.get('outcome') in ('ALREADY_APPLIED','JOB_REVERIFICATION_FAILED','STALE_VERIFICATION') or result.get('status')=='IDLE':return 0
-  if can_release_review_task(result,updated):return 0
+  if can_release_review_task(result,updated):
+   print('KNOWN_APPLICATION_OUTCOME_PERSISTED_CONTINUE',result['outcome']);return 0
   raise RuntimeError('Continuous execution requires review or persistence reconciliation')
  return 0 if result.get('outcome') in ('READY_TO_SUBMIT','ATS_REVIEW_READY') else 3
 
