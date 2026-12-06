@@ -1,4 +1,5 @@
 import { useState } from "react";
+import BrowserObservation from "../components/BrowserObservation";
 import { CheckCircle2, Circle, ExternalLink, Link2, Play, RefreshCw } from "lucide-react";
 import { usePolling } from "../hooks/usePolling";
 import { api, ApiError } from "../api/client";
@@ -54,6 +55,7 @@ export default function Browser() {
       <div><h2>Integrations</h2><div style={{color:"#817b71",marginTop:4}}>Your V44 agent connects to the same logged-in browser sessions you already use.</div></div>
       <button className="my-btn" onClick={()=>refresh()}><RefreshCw size={15}/> Refresh</button>
     </div>
+    <BrowserObservation/>
     {error && <ErrorBanner message={error}/>} {cdpError && <ErrorBanner message={cdpError}/>} {message && <div className="reference-panel" style={{marginBottom:14, color:"#0b7d51"}}>{message}</div>}
     <div className="reference-panel" style={{marginBottom:16}}><h2 style={{marginTop:0}}>Private cloud Chrome</h2><p>Open a real interactive remote Chrome window. Mouse and keyboard work directly in the new tab; no PowerShell or local CDP required.</p><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><select value={cloudPortal} onChange={e=>setCloudPortal(e.target.value)} aria-label="Choose portal"><option value="blank">Blank Chrome</option>{PORTALS.map(p=><option key={p} value={p}>{p}</option>)}</select><button className="my-btn dark" disabled={cloudOpening} onClick={()=>void openCloud()}>{cloudOpening?"Opening…":"Open private Chrome"}</button></div><p style={{fontSize:12}}>Private browser, maximum 15 minutes. Choose a named portal to save its encrypted login state. For a new verified company-site vacancy, use Fill next eligible vacancy inside the remote window. Final submission is manual. Do not resubmit any prior uncertain vacancy.</p></div>
     <div className="reference-panel" style={{marginBottom:16}}>
