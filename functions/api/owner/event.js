@@ -1,4 +1,5 @@
 import {handle} from "../../_lib/event_delivery_preview.js";
+import {readRetainedHealth} from "./retained-browser-status.js";
 import {providerIdentity} from "../../_lib/submission_contract.js";
 import {queueOwnerUrls,batchEnabled} from "../../_lib/owner_url_batch.js";
 import {wake,configured as dispatchConfigured,activeDispatchSql} from "../../_lib/continuous_dispatch.js";
@@ -24,9 +25,10 @@ export async function onRequestGet({request,env}){
   const data=await r.json();
   const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
   const policy=ledger?await env.DB.prepare("SELECT enabled,daily_cap FROM event_submission_policy WHERE singleton=1").first():null;
+  const retained=await readRetainedHealth(env.DB);
   const tasks=(data.tasks||[]).map(t=>{
    const p=JSON.parse(t.payload);
-   return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
+   return {task_id:t.task_id,retained_browser:retained[t.task_id]||null,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
   // Aggregate the complete ledger, not just the latest 100 task cards. Do not expose private packet contents.
   const groups=await env.DB.prepare("SELECT CASE WHEN state='BLOCKED' AND outcome='SUBMITTED' THEN 'SUBMITTED' ELSE state END AS state, COUNT(*) AS n FROM event_application_tasks GROUP BY 1").all();

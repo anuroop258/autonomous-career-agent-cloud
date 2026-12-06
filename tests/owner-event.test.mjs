@@ -78,3 +78,24 @@ test("one owner start enables discovery and verified submission together; master
  assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='continuous'").get().state,"QUEUED");
  assert.equal(f.db.prepare("SELECT stop_requested FROM event_application_tasks WHERE task_id='running'").get().stop_requested,1);
 });
+
+test("retained-browser heartbeat is scoped to existing challenged tasks and expires when stale",async()=>{
+ const {onRequestPost,readRetainedHealth}=await import("../functions/api/owner/retained-browser-status.js");
+ const f=fixture();f.env.RAILWAY_RUNNER_API_KEY="r".repeat(40);
+ const id="12345678-1234-1234-1234-123456789abc";
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started) VALUES(?,?,?,?,?,?,?,?,?,?)").run(id,"job","{}","hash","ACTION_REQUIRED",1,1,"continuous","CAPTCHA_REQUIRED",1);
+ const data={task_id:id,reason:"CAPTCHA_REQUIRED",verified:true,remaining:28800};
+ const call=(b,key=f.env.RAILWAY_RUNNER_API_KEY)=>onRequestPost({env:f.env,request:new Request("https://example.test/api/owner/retained-browser-status",{method:"POST",headers:{Authorization:"Bearer "+key},body:JSON.stringify(b)})});
+ assert.equal((await call(data,"bad")).status,401);
+ assert.equal((await call({...data,remaining:28801})).status,400);
+ assert.equal((await call({...data,reason:"OTP_REQUIRED"})).status,409);
+ assert.equal((await call(data)).status,200);
+ const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ const row=(await readRetainedHealth(db))[id];assert.equal(row.available,true);
+ assert.equal((await readRetainedHealth(db,row.last_seen+181))[id].available,false);
+ assert.equal((await call({...data,verified:false})).status,200);
+ assert.equal((await readRetainedHealth(db))[id].available,false);
+ f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
+ assert.equal((await call(data)).status,409);
+ assert.deepEqual(await readRetainedHealth(db),{});
+});
