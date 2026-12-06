@@ -68,14 +68,13 @@ def employment_allowed(row,meta,allow_paid_internships=False):
     return 'full_time' if kind=='fulltime' else None
 
 def entry_level_allowed(row):
-    """Additional conservative automatic-selection gate; no inferred professional experience."""
+    """Conservative automatic-selection gate for a candidate with no professional experience."""
     title=str(row.get('title') or '').strip()
     if not title:return False
     if re.search(r'\b(?:senior|sr\.?|staff|principal|lead|manager|architect|director|head|vp|vice president)\b',title,re.I):return False
     if re.search(r'\b(?:sde|swe|engineer|developer|analyst|scientist|specialist)\s*[-–:]?\s*(?:ii|iii|iv|v|2|3|4|5)\b',title,re.I):return False
     text=re.sub(r'<[^>]*>',' ',unescape(str(row.get('description') or '')))
     text=re.sub(r'\s+',' ',text).casefold()
-    # A range beginning at zero is eligible; mandatory positive minimums are not.
     number=r'(?:[0-9]+(?:\.[0-9]+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)'
     duration=rf'(?<![\w.\-–])({number})(?:\s*(?:-|–|—|to)\s*{number})?\s*\+?\s*(?:years?|yrs?)\b'
     words={'zero':0,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10}
@@ -85,23 +84,7 @@ def entry_level_allowed(row):
         if v<=0:continue
         before=text[max(0,m.start()-80):m.start()]
         after=text[m.end():m.end()+90]
-        if re.match(r'\s*(?:of\s+)?(?:(?:relevant|professional|commercial|industry|work|hands.on|prior|practical|software development|engineering|technical)\s+){0,3}experience\b',after) or re.search(r'\bexperience\s*(?:(?:of|required|minimum|at least|in the range of)\s*)?[:=]?\s*
-    if not candidates:return None
-    recent=[str(x.get('company') or '').strip().casefold() for x in history if x.get('company')][:5]
-    counts=Counter(recent)
-    def key(item):
-        row,score,published=item;company=row['company'].strip().casefold()
-        return (not bool(AI_ROLE.search(row['title'])),company==recent[0] if recent else False,counts[company],published is None,-(published or 0),-score,row['job_key'])
-    return min(candidates,key=key)[0]
-,before) or re.search(r'\b(?:minimum(?: of)?|at least|required|must have)\s*
-    if not candidates:return None
-    recent=[str(x.get('company') or '').strip().casefold() for x in history if x.get('company')][:5]
-    counts=Counter(recent)
-    def key(item):
-        row,score,published=item;company=row['company'].strip().casefold()
-        return (not bool(AI_ROLE.search(row['title'])),company==recent[0] if recent else False,counts[company],published is None,-(published or 0),-score,row['job_key'])
-    return min(candidates,key=key)[0]
-,before):
+        if re.match(r'\s*(?:of\s+)?(?:(?:relevant|professional|commercial|industry|work|hands.on|prior|practical|software development|engineering|technical)\s+){0,3}experience\b',after) or re.search(r'\bexperience\s*(?:(?:of|required|minimum|at least|in the range of)\s*)?[:=]?\s*$',before) or re.search(r'\b(?:minimum(?: of)?|at least|required|must have)\s*$',before):
             return False
     return True
 
