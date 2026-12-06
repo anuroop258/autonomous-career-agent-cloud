@@ -2,7 +2,7 @@
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from event_runtime_bootstrap import can_release_review_task,HUMAN_REQUIRED_OUTCOMES,KNOWN_NON_SUBMIT_FAILURES,REVIEW_OUTCOMES,state_matches_metadata,git_blob_sha
+from event_runtime_bootstrap import can_release_review_task,HUMAN_REQUIRED_OUTCOMES,KNOWN_NON_SUBMIT_FAILURES,REVIEW_OUTCOMES,state_matches_metadata,git_blob_sha,application_summary
 class ReviewRelease(unittest.TestCase):
  def test_human_action_is_terminal_for_this_dispatch_not_the_queue(self):
   for outcome in HUMAN_REQUIRED_OUTCOMES:
@@ -29,6 +29,17 @@ class ReviewRelease(unittest.TestCase):
  def test_wrong_terminal_pair_or_uncertain_failure_still_fenced(self):
   for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','QUESTION_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
    self.assertFalse(can_release_review_task({'status':status,'outcome':outcome,'applications_submitted':0},'verified-state'))
+ def test_summary_reports_submission_only_with_exact_receipt_and_status(self):
+  result={'status':'SUBMITTED','outcome':'SUBMITTED','applications_submitted':1,'submission_confirmed':True,'persisted':True,'dispatch_finished':True}
+  self.assertIn('Confirmed by controller',application_summary(result))
+  for changed in ({'submission_confirmed':False},{'applications_submitted':True},{'status':'BLOCKED'},{'outcome':'UNKNOWN'}):
+   self.assertNotIn('Confirmed by controller',application_summary({**result,**changed}))
+  self.assertIn('No submission reported',application_summary({'status':'ACTION_REQUIRED','outcome':'CAPTCHA_REQUIRED','applications_submitted':0}))
+  self.assertIn('Not confirmed',application_summary({}))
+  report=application_summary({'status':'<script>private answer</script>','task_id':'user email','private_bundle':'SECRET','capture_warnings':['private answer']})
+  self.assertNotIn('private answer',report)
+  self.assertNotIn('user email',report)
+  self.assertNotIn('SECRET',report)
  def test_large_ciphertext_metadata_cas(self):
   data=b'x'*1100600
   metadata={'type':'file','size':len(data),'sha':git_blob_sha(data),'encoding':'none','content':''}
