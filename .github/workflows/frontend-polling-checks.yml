@@ -26,3 +26,5 @@ jobs:
       - run: node --test tests/pollingCoordinator.test.mjs
       - run: npm ci
       - run: npm run build
+      - run: node --test tests/public-policy.test.mjs
+      - run: test -s dist/privacy.html && test -s dist/terms.html
