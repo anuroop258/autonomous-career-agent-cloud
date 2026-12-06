@@ -2,7 +2,7 @@
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from event_runtime_bootstrap import can_release_review_task,HUMAN_REQUIRED_OUTCOMES,state_matches_metadata,git_blob_sha
+from event_runtime_bootstrap import can_release_review_task,HUMAN_REQUIRED_OUTCOMES,KNOWN_NON_SUBMIT_FAILURES,REVIEW_OUTCOMES,state_matches_metadata,git_blob_sha
 class ReviewRelease(unittest.TestCase):
  def test_human_action_is_terminal_for_this_dispatch_not_the_queue(self):
   for outcome in HUMAN_REQUIRED_OUTCOMES:
@@ -16,6 +16,19 @@ class ReviewRelease(unittest.TestCase):
    self.assertFalse(can_release_review_task({**good,'status':status},'state'))
   for outcome in ('SUBMISSION_UNCERTAIN','UNEXPECTED_SUBMISSION','TIMEOUT','UNKNOWN'):
    self.assertFalse(can_release_review_task({**good,'outcome':outcome},'state'))
+ def test_known_partial_and_failed_applications_release_only_after_persistence(self):
+  for status,outcomes in [('BLOCKED',KNOWN_NON_SUBMIT_FAILURES),('ACTION_REQUIRED',REVIEW_OUTCOMES),('DRY_RUN_READY',('READY_TO_SUBMIT',)),('CANCELLED',('CANCELLED',))]:
+   for outcome in outcomes:
+    r={'status':status,'outcome':outcome,'applications_submitted':0}
+    self.assertTrue(can_release_review_task(r,'verified-state'))
+    self.assertFalse(can_release_review_task(r,None))
+    self.assertFalse(can_release_review_task({**r,'status':'UNKNOWN_OUTCOME'},'verified-state'))
+    self.assertFalse(can_release_review_task({**r,'applications_submitted':None},'verified-state'))
+    self.assertFalse(can_release_review_task({**r,'applications_submitted':False},'verified-state'))
+    self.assertFalse(can_release_review_task({**r,'capture_warnings':['SNAPSHOT_INCOMPLETE_write_IOError']},'verified-state'))
+ def test_wrong_terminal_pair_or_uncertain_failure_still_fenced(self):
+  for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','QUESTION_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
+   self.assertFalse(can_release_review_task({'status':status,'outcome':outcome,'applications_submitted':0},'verified-state'))
  def test_large_ciphertext_metadata_cas(self):
   data=b'x'*1100600
   metadata={'type':'file','size':len(data),'sha':git_blob_sha(data),'encoding':'none','content':''}
