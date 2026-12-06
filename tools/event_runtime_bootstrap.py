@@ -8,6 +8,41 @@ import private_bundle
 from vacancy_ranking import choose_candidate, employment_allowed, publication_index, published_time, board_registry, scan_boards
 
 ORIGIN='https://autonomous-career-agent-cloud.pages.dev'
+
+# Reporting only: no authorization, retry, dispatch or persistence decisions.
+RUN_NOTES={}
+def application_summary(notes):
+ import re
+ def label(v):
+  return v if isinstance(v,str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}',v) else 'NOT_RECORDED'
+ status=label(notes.get('status'));outcome=label(notes.get('outcome'))
+ persisted=notes.get('persisted') is True
+ ack=notes.get('dispatch_finished') is True
+ count=notes.get('applications_submitted')
+ confirmed=(type(count) is int and count==1 and notes.get('submission_confirmed') is True and status=='SUBMITTED' and outcome=='SUBMITTED')
+ submission='Confirmed by controller' if confirmed else 'No submission reported' if type(count) is int and count==0 else 'Unverified'
+ task=notes.get('task_id')
+ task=task if isinstance(task,str) and re.fullmatch(r'[a-f0-9-]{36}',task) else 'Not recorded'
+ return '\n'.join((
+  '## Application execution report','',
+  '| Check | Result |','|---|---|',
+  f'| Application task | `{task}` |',
+  f'| State | `{status}` |',
+  f'| Outcome | `{outcome}` |',
+  '| Submission enabled | '+('Yes' if notes.get('applications_enabled') is True else 'No' if notes.get('applications_enabled') is False else 'Not recorded')+' |',
+  f'| Submission | {submission} |',
+  '| Encrypted state persisted | '+('Yes' if persisted else 'Not confirmed')+' |',
+  '| Dispatch completion acknowledged | '+('Yes' if ack else 'Not confirmed')+' |','',
+  'A green workflow alone does not establish that an application was submitted.',
+  'Review the owner dashboard for the saved application, intervention or reconciliation status.',''))
+def write_application_summary():
+ path=os.environ.get('GITHUB_STEP_SUMMARY')
+ if not path:return
+ try:
+  with open(path,'a',encoding='utf-8') as out:out.write(application_summary(RUN_NOTES))
+ except Exception:
+  print('APPLICATION_SUMMARY_UNAVAILABLE')
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*a,**k): return None
 opener=urllib.request.build_opener(NoRedirect())
@@ -247,6 +282,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if ready.get('claimed_tasks',0):raise RuntimeError('Existing claimed task requires reconciliation; no retry')
  candidate=None
  if dispatch_id and not ready.get('queued_tasks',0):
+  RUN_NOTES.update(status='IDLE',outcome='NO_READY_VACANCY',applications_submitted=0)
   print('CONTINUOUS_QUEUE_EMPTY_NO_MANUAL_FALLBACK');return 0
  if ready.get('queued_tasks',0):
   if workspace_id:raise RuntimeError('Visible workspace cannot consume an existing queue')
@@ -264,6 +300,10 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
+ if code==200:
+  RUN_NOTES.update({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','applications_submitted','submission_confirmed')})
+ else:
+  RUN_NOTES.update(status='UNKNOWN_OUTCOME',outcome='CONTROLLER_ACK_UNVERIFIED')
  if code!=200:
   print('BOUNDED_CONTROLLER_REJECTION',code,safe_rejection(result))
   raise RuntimeError('Acknowledgement uncertain; do not retry execution')
@@ -293,6 +333,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
     visible_result(workspace_id,'state_conflict',required=True);return 0
    raise RuntimeError('Encrypted state CAS conflict; no overwrite')
   if code not in (200,201):raise RuntimeError('Encrypted state persistence unconfirmed; do not rerun task')
+  RUN_NOTES['persisted']=True
   print('ENCRYPTED_STATE_PERSISTED',saved.get('commit',{}).get('sha'))
  if bundle_path.read_bytes()!=original:raise RuntimeError('Local baseline changed unexpectedly')
  submitted=(result.get('applications_submitted')==1 and result.get('submission_confirmed') is True and result.get('outcome')=='SUBMITTED' and result.get('status')=='SUBMITTED' and bool(updated))
@@ -318,6 +359,7 @@ def dispatch_result(dispatch_id,action,result=None):
  if result:payload['result']=result
  code,body=api(ORIGIN+'/api/worker/continuous-dispatch','POST',payload,token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
  if code!=200 or body.get('ok') is not True:raise RuntimeError('Dispatch acknowledgement unavailable')
+ if action=='finish' and result=='finished':RUN_NOTES['dispatch_finished']=True
 
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--private-dir',type=Path,required=True);g=p.add_mutually_exclusive_group();g.add_argument('--workspace-id');g.add_argument('--dispatch-id');p.add_argument('--job-url');args=p.parse_args()
@@ -335,3 +377,5 @@ if __name__=='__main__':
    try:dispatch_result(args.dispatch_id,'finish','blocked')
    except Exception:print('DISPATCH_RECONCILIATION_REQUIRED')
   raise SystemExit(1)
+ finally:
+  if args.dispatch_id:write_application_summary()
