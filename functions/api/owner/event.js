@@ -54,9 +54,10 @@ export async function onRequestPost({request,env}){
  if(b.action==="quarantine_uncertain"&&b.worker_terminated===true&&b.confirm_no_retry===true&&Object.keys(b).every(k=>["action","task_id","expected_updated_at","worker_terminated","confirm_no_retry"].includes(k)))return gateway(request,env,b);
  if(b.action==="enqueue_url_batch"){
   if(request.headers.get("Origin")!==new URL(request.url).origin)return reply({detail:"Incorrect origin"},403);
-  if(b.confirm_fill_only!==true||Object.keys(b).some(k=>!["action","urls","confirm_fill_only"].includes(k)))return reply({detail:"Explicit URL fill authorization required"},400);
+  const submit=b.confirm_submit===true;
+  if((submit?b.confirm_fill_only!==undefined:b.confirm_fill_only!==true||b.confirm_submit!==undefined)||Object.keys(b).some(k=>!["action","urls","confirm_fill_only","confirm_submit"].includes(k)))return reply({detail:"Explicit URL execution authorization required"},400);
   try{
-   const queued=await queueOwnerUrls(env,b.urls);
+   const queued=await queueOwnerUrls(env,b.urls,submit);
    if(!queued.ok)return queued;
    const data=await queued.json();
    let dispatch=null;

@@ -1,6 +1,7 @@
 // Explicit owner-selected URLs enter the existing task/receipt ledger.
 // Unlike discovery, owner-selected links do not pretend to have matched a job feed.
 import {manualJobIdentity,normalizeManualTarget,matchesQuarantinedPosting} from './manual_job_identity.js';
+import {providerIdentity} from './submission_contract.js';
 const reserved=new Set(['local','localhost','internal','lan','home','onion','invalid','test','example','arpa','localdomain']);
 const hostPattern=/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const nativeHosts=['linkedin.com','naukri.com','indeed.com','shine.com','timesjobs.com','glassdoor.com'];
@@ -38,10 +39,15 @@ export function normalizeBatch(values){
  }
  return {accepted,duplicates};
 }
-export async function queueOwnerUrls(env,values){
+export async function queueOwnerUrls(env,values,submit=false){
  if(!batchEnabled(env)||env.EVENT_PREVIEW_ENABLED!=='1'||!env.DB||env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==='1')return reply({detail:'Owner URL batch execution not enabled'},409);
  let input;try{input=normalizeBatch(values);}catch(e){return reply({detail:e.message},400);}
  const db=env.DB;
+ if(submit){
+  if(env.EVENT_AUTO_SUBMIT_ENABLED!=='1'||input.accepted.some(url=>!providerIdentity(url)))return reply({detail:'Authorized submission requires supported exact Ashby, Lever or Greenhouse vacancies'},409);
+  const policy=await db.prepare('SELECT enabled FROM event_submission_policy WHERE singleton=1').first();
+  if(policy?.enabled!==1)return reply({detail:'Enable verified submission before queuing submission jobs'},409);
+ }
  // A prior attempt is never silently repeated or relabelled eligible.
  const [history,applications,active]=await Promise.all([
   db.prepare("SELECT payload,state,outcome FROM event_application_tasks LIMIT 10001").all(),
@@ -60,7 +66,7 @@ export async function queueOwnerUrls(env,values){
   if(applications.results.some(row=>['APPLIED','SUBMITTED','ALREADY_APPLIED','CONFIRMED','EXTERNAL_SUBMITTED'].includes(String(row.status).trim().toUpperCase())&&samePosting(url,row.url))){results.push({url,state:'ALREADY_APPLIED'});continue;}
   const key='owner-url:'+await sha(identity(url)||url);
   const id=crypto.randomUUID();
-  const p={schema_version:1,source:'owner_url',event_id:key,job_key:key,title:'Owner-selected vacancy',company:new URL(url).hostname,job_url:url,target_url:url,profile_platform:'naukri',first_seen_at:stamp,verified_at:stamp,mode:'dry_run',owner_batch_id:batch,owner_batch_index:index,owner_authorized_fill:true};
+  const p={schema_version:1,source:'owner_url',event_id:key,job_key:key,title:'Owner-selected vacancy',company:new URL(url).hostname,job_url:url,target_url:url,profile_platform:'naukri',first_seen_at:stamp,verified_at:stamp,mode:'dry_run',owner_batch_id:batch,owner_batch_index:index,owner_authorized_fill:true,...(submit?{owner_authorized_submit:true}:{})};
   const payload=JSON.stringify(p),hash=await sha(payload);
   // Race-safe exact key; preserve original URL. Do not replace any existing task.
   writes.push(db.prepare("INSERT OR IGNORE INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) SELECT ?,?,?,?,'QUEUED',?,?,'manual' WHERE NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE json_extract(payload,'$.job_url')=? OR json_extract(payload,'$.target_url')=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))").bind(id,key,payload,hash,now,now,url,url));
@@ -72,5 +78,5 @@ export async function queueOwnerUrls(env,values){
   if(done.some(x=>!x.success))return reply({detail:'Batch acknowledgement uncertain; inspect queue before retry'},502);
   for(let i=0;i<entries.length;i++)results.push({url:entries[i].url,task_id:done[i*2].meta?.changes===1?entries[i].id:null,state:done[i*2].meta?.changes===1?'QUEUED':'PREVIOUS_ATTEMPT_OR_BUSY'});
  }
- return reply({batch_id:batch,queued:results.filter(x=>x.state==='QUEUED').length,results,applications_enabled:false},202);
+ return reply({batch_id:batch,queued:results.filter(x=>x.state==='QUEUED').length,results,applications_enabled:submit},202);
 }
