@@ -28,13 +28,73 @@ export const manualReserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
  AND (SELECT COUNT(*) FROM event_continuous_dispatch WHERE created_at>?)<?
  ORDER BY t.created_at,t.rowid LIMIT 1 ON CONFLICT DO NOTHING RETURNING dispatch_id,task_id`;
+
+// Recover only a first attempt which never obtained begin authorization. An
+// expired lease cannot begin; never recover a launched task or submission intent.
+// No active execution lane may coexist with this transition. Preserve history
+// and permanently stop this attempt rather than silently retrying the vacancy.
+export const recoverPrelaunchSql=`UPDATE event_application_tasks SET state='BLOCKED',outcome='PRELAUNCH_LEASE_EXPIRED',stop_requested=1,updated_at=?
+ WHERE task_id=(SELECT t.task_id FROM event_application_tasks t WHERE
+ (t.state='CLAIMED' OR (t.state='UNKNOWN_OUTCOME' AND t.outcome='LEASE_EXPIRED'))
+ AND t.attempt=1 AND t.launch_started=0 AND t.resume_lease IS NULL AND t.lease IS NOT NULL AND t.lease_until<=?
+ AND NOT EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=t.task_id)
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks o WHERE o.task_id<>t.task_id AND o.state='CLAIMED')
+ AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
+ AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
+ AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
+ ORDER BY t.lease_until LIMIT 1) RETURNING task_id`;
+
+// Read-only, aggregate diagnostics: no payloads, leases, tokens or task identifiers.
+export async function dispatchDiagnostics(env,t=now()){
+ const row=await env.DB.prepare(`SELECT
+ (SELECT COUNT(*) FROM event_automation_control WHERE singleton=1 AND enabled=1) AS enabled,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE origin='continuous' AND state='QUEUED' AND stop_requested=0 AND retry_after<=?) AS continuous_ready,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE origin='manual' AND state='QUEUED') AS manual_queued,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE origin='manual' AND state='QUEUED' AND stop_requested=0 AND retry_after<=? AND ((json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1) OR (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL))) AS manual_ready,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE state='CLAIMED') AS claimed,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE state='CLAIMED' AND lease_until<=?) AS expired_claims,
+ (SELECT COUNT(*) FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME') AS unknown_outcomes,
+ (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','stopping')) AS native_active,
+ (SELECT COUNT(*) FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing')) AS visible_active,
+ (SELECT COUNT(*) FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked')) AS dispatch_active,
+ (SELECT COUNT(*) FROM event_continuous_dispatch WHERE state='blocked') AS dispatch_blocked,
+ (SELECT COUNT(*) FROM event_continuous_dispatch WHERE created_at>?) AS used_24h`).bind(t,t,t,t-86400).first();
+ if(!row||!Object.values(row).every(v=>Number.isSafeInteger(v)&&v>=0))return null;
+ const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1'),reasons=[];
+ if(row.unknown_outcomes)reasons.push('UNKNOWN_APPLICATION_OUTCOME');
+ if(row.expired_claims)reasons.push('EXPIRED_APPLICATION_LEASE');
+ if(row.claimed>row.expired_claims)reasons.push('APPLICATION_CLAIMED');
+ if(row.native_active)reasons.push('NATIVE_EXECUTION_ACTIVE');
+ if(row.visible_active)reasons.push('VISIBLE_EXECUTION_ACTIVE');
+ if(row.dispatch_blocked)reasons.push('DISPATCH_RECONCILIATION_REQUIRED');
+ else if(row.dispatch_active)reasons.push('DISPATCH_ACTIVE');
+ if(row.used_24h>=cap)reasons.push('DAILY_DISPATCH_LIMIT_REACHED');
+ if(row.manual_queued>row.manual_ready)reasons.push('MANUAL_QUEUE_NOT_READY');
+ if(!row.enabled)reasons.push('CONTINUOUS_STOPPED');
+ if(!row.continuous_ready&&!row.manual_ready)reasons.push('NO_READY_VACANCY');
+ if(!configured(env)&&!configured(env,'manual'))reasons.push('DISPATCH_NOT_CONFIGURED');
+ return {counts:row,reasons};
+}
+
 export async function wake(env,fetcher=fetch){
  if(!configured(env)&&!configured(env,'manual'))return response({status:'disabled'},503);
  const db=env.DB,t=now(),id=crypto.randomUUID(),cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1');
  let scope='manual';
  let row=configured(env,'manual')?await db.prepare(manualReserveSql).bind(id,t,t,t,t-86400,cap).first():null;
  if(!row&&configured(env)){scope='continuous';row=await db.prepare(reserveSql).bind(id,t,t,t,t-86400,cap).first();}
- if(!row)return response({status:'idle_or_fenced'});
+ if(!row){
+  // An expired, never-launched task can otherwise deadlock reserve forever:
+  // claim() cannot be called until a reservation exists.
+  let recovered=null;try{recovered=await db.prepare(recoverPrelaunchSql).bind(t,t).first();}catch{}
+  if(recovered?.task_id){
+   scope='manual';
+   row=configured(env,'manual')?await db.prepare(manualReserveSql).bind(id,t,t,t,t-86400,cap).first():null;
+   if(!row&&configured(env)){scope='continuous';row=await db.prepare(reserveSql).bind(id,t,t,t,t-86400,cap).first();}
+  }
+  if(!row){let diagnostic=null;try{diagnostic=await dispatchDiagnostics(env,t);}catch{}
+   return response({status:'idle_or_fenced',...(diagnostic?{diagnostic}:{})});
+  }
+ }
  try{
   const r=await fetcher('https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud/actions/workflows/continuous-fill.yml/dispatches',{
    method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_DISPATCH_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'CareerAgent-continuous-fill','X-GitHub-Api-Version':'2022-11-28'},body:JSON.stringify({ref:'main',inputs:{dispatch_id:id}})});
