@@ -1,0 +1,80 @@
+name: One bounded Railway application fill
+on:
+  push:
+    branches: ['ops/one-railway-fill-20261206']
+    paths: ['.github/workflows/one-railway-fill.yml']
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-cloud-browser
+  cancel-in-progress: false
+jobs:
+  one-fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install cryptography PyMuPDF python-dotenv requests google-genai
+      - name: Select one new eligible vacancy and use the existing bounded execution and persistence path
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+          CAREER_AGENT_DATA_TOKEN: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,sys
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          import event_runtime_bootstrap as boot
+          original_api=boot.api
+          original_select=boot.select_candidate
+          control=os.environ['CLOUD_CONTROL_API_KEY']
+          history=[]
+          posts=0
+          endpoint=boot.ORIGIN+'/api/worker/event-runtime'
+          def guarded_api(url,method='GET',data=None,token=None,control=False):
+              global posts
+              if url==endpoint and method=='GET':
+                  code,value=original_api(endpoint+'?selection=1',token=token,control=control)
+                  if code!=200 or value.get('ready') is not True:
+                      print('ONE_FILL_PREFLIGHT_REJECTED',code)
+                      raise RuntimeError('Runtime not ready')
+                  if value.get('queued_tasks') or value.get('claimed_tasks'):
+                      print('ONE_FILL_STOP_EXISTING_QUEUE')
+                      raise RuntimeError('Existing queue; no new application')
+                  old=value.pop('selection_exclusions',None)
+                  if not isinstance(old,list) or len(old)>10000 or any(not isinstance(x,dict) or not isinstance(x.get('job_key'),str) for x in old):
+                      raise RuntimeError('History unavailable')
+                  history.extend(old)
+                  return code,value
+              if url==endpoint and method=='POST':
+                  if posts or not isinstance(data,dict) or not data.get('candidate') or data.get('confirm_fill_only') is not True or data.get('operation')!='fill_only' or data.get('workspace_id') or data.get('dispatch_id'):
+                      raise RuntimeError('Not an authorized one-candidate fill-only request')
+                  posts+=1
+              return original_api(url,method,data,token,control)
+          def select_one(private_dir,bundle,key,visible=False,job_url=None,exclusions=()):
+              # Reuse the existing verified manual ranking and history filter; no fabricated posting or workspace.
+              if visible or job_url:raise RuntimeError('Unexpected workspace request')
+              return original_select(private_dir,bundle,key,visible=True,exclusions=history)
+          boot.api=guarded_api
+          boot.select_candidate=select_one
+          try:
+              result=boot.run(Path('private-data').resolve())
+              print('ONE_FILL_RESULT',result,'provider_requests',posts,'final_submit_authorized',False)
+              raise SystemExit(result)
+          except Exception as exc:
+              print('ONE_FILL_STOPPED',type(exc).__name__,'provider_requests',posts)
+              raise SystemExit(1)
+          PY
