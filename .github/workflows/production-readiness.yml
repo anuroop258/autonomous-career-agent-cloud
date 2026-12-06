@@ -49,7 +49,7 @@ jobs:
                   return 0, {}
           # Confirm real HTML content, not the SPA fallback, with no login.
           import time
-          for path,title in [('/privacy.html','<title>Privacy policy | CareerAgent</title>'),('/terms.html','<title>Terms of use | CareerAgent</title>')]:
+          for path,title in [('/privacy','<title>Privacy policy | CareerAgent</title>'),('/terms','<title>Terms of use | CareerAgent</title>')]:
               ok=False
               for attempt in range(8):
                   try:
