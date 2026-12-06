@@ -24,7 +24,7 @@ export async function onRequestPost({request,env}){
    const task=await db.prepare("SELECT job_key,payload,attempt,origin FROM event_application_tasks WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND stop_requested=0 AND launch_started=1").bind(b.task_id,b.lease,t).first();
    if(!task)return reply({detail:'Lease unavailable'},409);
    const payload=JSON.parse(task.payload);
-   if(task.origin==='manual'&&(env.EVENT_OWNER_URL_BATCH_ENABLED!=='1'||payload.source!=='owner_url'||payload.owner_authorized_submit!==true))return reply({detail:'Explicit owner URL submission authorization required'},409);
+   if(task.origin==='manual'&&(env.EVENT_OWNER_URL_BATCH_ENABLED!=='1'||(payload.source!=='owner_url'&&payload.parked_resume!==true)||payload.owner_authorized_submit!==true))return reply({detail:'Explicit owner URL submission authorization required'},409);
    const identity=providerIdentity(JSON.parse(task.payload).target_url);
    if(!identity||identity!==providerIdentity(b.observed_url))return reply({detail:'Exact vacancy identity mismatch'},409);
    const prior=await db.prepare("SELECT url FROM applications WHERE upper(trim(status)) IN ('APPLIED','SUBMITTED','CONFIRMED','ALREADY_APPLIED','EXTERNAL_SUBMITTED') LIMIT 10001").all();
@@ -34,7 +34,7 @@ export async function onRequestPost({request,env}){
     SELECT t.task_id,t.job_key,?,t.attempt,t.lease,?,?,'RESERVED',? FROM event_application_tasks t,event_submission_policy p
     WHERE t.task_id=? AND t.lease=? AND t.attempt=? AND t.state='CLAIMED' AND t.lease_until>? AND t.stop_requested=0 AND t.launch_started=1
       AND (t.outcome IS NULL OR t.outcome='HUMAN_RESUMING') AND p.singleton=1 AND p.enabled=1
-      AND t.last_verified_at>=? AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_submit')=1))
+      AND t.last_verified_at>=? AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND json_extract(t.payload,'$.owner_authorized_submit')=1))
       AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME')
       AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
       AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE state IN ('RESERVED','UNCERTAIN'))
@@ -54,7 +54,7 @@ export async function onRequestPost({request,env}){
     AND EXISTS(SELECT 1 FROM event_application_tasks t WHERE t.task_id=event_submission_intents.task_id AND t.lease=event_submission_intents.lease
       AND t.attempt=event_submission_intents.attempt AND t.state='CLAIMED' AND t.lease_until>? AND t.launch_started=1 AND t.stop_requested=0
       AND t.last_verified_at>=? AND (t.outcome IS NULL OR t.outcome='HUMAN_RESUMING')
-      AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_submit')=1)))
+      AND ((t.origin='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND json_extract(t.payload,'$.owner_authorized_submit')=1)))
     AND EXISTS(SELECT 1 FROM event_submission_policy WHERE singleton=1 AND enabled=1)
     AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME')
     AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
