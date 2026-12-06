@@ -1,7 +1,7 @@
 name: Read-only production release readiness
 on:
   push:
-    branches: ['integration/complete-original-engine']
+    branches: ['fix/production-autonomy-release']
     paths: ['.github/workflows/production-readiness.yml']
 permissions:
   contents: read
@@ -47,6 +47,8 @@ jobs:
           code, value = read('/api/health')
           print(json.dumps({'check':'dashboard_health','http':code,
               'schema_ready':value.get('schema_ready') is True}))
+          code, value = read('/api/worker/migration-autonomy', auth)
+          print(json.dumps({'check':'migration_autonomy','http':code,'state':value.get('state'),'verified':value.get('verified'),'flags_paused':value.get('flags_paused'),'idle':value.get('idle')}))
           code, value = read('/api/worker/migration-021', auth)
           print(json.dumps({'check':'migration_021','http':code,
               'verified':value.get('verified') is True,
