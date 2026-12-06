@@ -299,7 +299,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
  # Never print the encrypted packet, decryption key, session state or raw responses.
- print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status')},sort_keys=True))
+ print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status','verification_diagnostic')},sort_keys=True))
  if code==200:
   RUN_NOTES.update({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','applications_submitted','submission_confirmed')})
  else:
