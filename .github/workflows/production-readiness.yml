@@ -55,6 +55,7 @@ jobs:
                   if tag=='script':
                       src=dict(attrs).get('src')
                       if src:self.src.append(src)
+          # Recheck after successful Cloudflare Pages production deployment of a01501d.
           parser=Scripts()
           try:
               with opener.open(urllib.request.Request(origin+'/',headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36','Accept':'text/html','Cache-Control':'no-cache'}),timeout=15) as r:
