@@ -5,7 +5,7 @@ const reasons=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_
 const schema="CREATE TABLE IF NOT EXISTS retained_browser_health (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL, verified INTEGER NOT NULL CHECK(verified IN (0,1)), last_seen INTEGER NOT NULL, expires_at INTEGER NOT NULL)";
 function equal(a,b){if(typeof a!=='string'||a.length<32||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 export async function onRequestPost({request,env}){
- if(!env.DB||!equal('Bearer '+(env.RAILWAY_RUNNER_API_KEY||''),request.headers.get('Authorization')||''))return reply({detail:'Unauthorized'},401);
+ if(!env.DB||String(env.RAILWAY_RUNNER_API_KEY||'').length<32||!equal('Bearer '+(env.RAILWAY_RUNNER_API_KEY||''),request.headers.get('Authorization')||''))return reply({detail:'Unauthorized'},401);
  let b;try{const raw=await request.text();if(raw.length>512)throw Error();b=JSON.parse(raw);}catch{return reply({detail:'Invalid heartbeat'},400);}
  if(!b||typeof b!=='object'||Object.keys(b).length!==4||typeof b.task_id!=='string'||!/^[a-f0-9-]{36}$/.test(b.task_id)||!reasons.has(b.reason)||typeof b.verified!=='boolean'||!Number.isInteger(b.remaining)||b.remaining<1||b.remaining>28800)return reply({detail:'Invalid heartbeat'},400);
  try{
