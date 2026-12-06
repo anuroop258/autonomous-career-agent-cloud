@@ -26,7 +26,7 @@ try:
                 response={"mode":"validation_only","applications_enabled":False,"validation_enabled":False,"utc_day":"2026-12-06","providers":{"github":True,"railway":True,"apify":False},"runs":[],"tasks":[],"queue_available":True,"credits_measured":False,"automatic_scheduling_enabled":False,"native_portals":{},"portal_sessions":{"naukri":{"saved_at":1796536800}},"portal_browser_configured":True,"portal_browser_mode_blocked":False,"native_mode_blocked":True}
             elif path=="owner/browser-workspace":
                 state["portal_calls"].append(body)
-                response={"url":"https://autonomous-career-agent-private-data-production.up.railway.app/workspace/#"+"a"*50,"mode":"manual_only","expires_in":60}
+                response={"url":"https://autonomous-career-agent-private-data-production.up.railway.app/workspace/#"+"a"*50,"mode":"login_only","expires_in":60}
             elif path=="owner/event":
                 if req.method=="POST":
                     state["calls"].append(body)
@@ -46,6 +46,7 @@ try:
         page.get_by_label("Automation password").fill("fixture-only")
         page.get_by_role("button",name="Unlock automation").click()
         expect(page.get_by_role("heading",name="Autonomous CareerAgent")).to_be_visible()
+        page.get_by_role("button",name="Settings",exact=True).click()
         for title,portal in [("Naukri","naukri"),("LinkedIn","linkedin"),("Indeed","indeed")]:
             card=page.get_by_role("article",name=title+" portal controls")
             expect(card.get_by_role("button",name="Start native automation")).to_be_disabled()
@@ -55,15 +56,20 @@ try:
             popup.wait_for_url("https://autonomous-career-agent-private-data-production.up.railway.app/workspace/#"+"a"*50)
             expect(popup).to_have_title("Private cloud browser fixture")
             popup.close()
-        assert state["portal_calls"]==[{"portal":"naukri"},{"portal":"linkedin"},{"portal":"indeed"}],state["portal_calls"]
+        assert state["portal_calls"]==[{"portal":"naukri","login_only":True},{"portal":"linkedin","login_only":True},{"portal":"indeed","login_only":True}],state["portal_calls"]
         expect(page.get_by_role("article",name="Naukri portal controls").get_by_text("Encrypted login saved",exact=False)).to_be_visible()
 
+        page.get_by_role("button",name="Overview",exact=True).click()
         state["paths"].clear() # explicit portal popups above are permitted; queue must open none
         page.get_by_role("button",name="Start cloud automation").click()
         expect(page.get_by_role("button",name="Stop cloud automation")).to_be_enabled()
         assert state["calls"][0]=={"action":"start_master","confirm_submit":True,"daily_cap":5}
+        page.get_by_role("button",name="Settings",exact=True).click()
+        expect(page.get_by_role("article",name="Naukri portal controls").get_by_role("button",name="Open Naukri cloud browser")).to_be_enabled()
+        page.get_by_role("button",name="Overview",exact=True).click()
         page.get_by_role("button",name="Stop cloud automation").click()
         expect(page.get_by_role("button",name="Start cloud automation")).to_be_enabled()
+        page.get_by_role("button",name="Job queue",exact=True).click()
         page.get_by_label("Exact application URL").fill("https://jobs.example.org/one\nhttps://jobs.example.org/two")
         queue_button=page.get_by_role("button",name="Queue URLs (fill only)")
         expect(queue_button).to_be_disabled()
@@ -80,6 +86,7 @@ try:
         assert len(browser.contexts[0].pages)==1
         expect(page.get_by_label("Batch results")).to_be_visible()
         expect(page.get_by_label("Batch results").get_by_text("QUEUED",exact=True)).to_have_count(2)
+        page.get_by_role("button",name="Activity",exact=True).click()
         page.get_by_label("Filter application history").select_option("SUBMITTED")
         expect(page.get_by_text("No matching recent tasks.")).to_be_visible()
         assert [b["action"] for b in state["calls"]]==["start_master","stop_master","enqueue_url_batch"],state["calls"]
@@ -88,6 +95,9 @@ try:
         assert len(browser.contexts[0].pages)==1
         assert len(state["portal_calls"])==3
         assert not errors,errors
+        page.get_by_role("button",name="Needs assistance",exact=True).click()
+        expect(page.get_by_role("heading",name="Action required")).to_be_visible()
+        page.get_by_role("button",name="Overview",exact=True).click()
         page.screenshot(path="automation-fixture.png",full_page=True)
         browser.close()
     print("AUTOMATION_BROWSER_FIXTURE_PASS")
