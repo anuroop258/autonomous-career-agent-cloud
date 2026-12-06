@@ -2,7 +2,7 @@ import {handle} from "../../_lib/event_delivery_preview.js";
 import {readRetainedHealth} from "./retained-browser-status.js";
 import {providerIdentity} from "../../_lib/submission_contract.js";
 import {queueOwnerUrls,batchEnabled} from "../../_lib/owner_url_batch.js";
-import {wake,configured as dispatchConfigured,activeDispatchSql} from "../../_lib/continuous_dispatch.js";
+import {wake,configured as dispatchConfigured,activeDispatchSql,dispatchDiagnostics} from "../../_lib/continuous_dispatch.js";
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const exact=(a,b)=>{if(!a)return false;let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0;};
 function authorize(request,env){
@@ -40,7 +40,8 @@ export async function onRequestGet({request,env}){
    const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||"1");
    dispatch={schema_ready:true,continuous_ready:dispatchConfigured(env),manual_ready:dispatchConfigured(env,"manual"),active:active?{state:active.state}:null,used_24h:Number.isInteger(used?.n)?used.n:null,daily_limit:Number.isInteger(cap)&&cap>=1&&cap<=5?cap:null};
   }catch{}
-  return reply({available:true,continuous:data.continuous,tasks,counts,dispatch,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
+  let dispatch_diagnostic=null;try{dispatch_diagnostic=await dispatchDiagnostics(env);}catch{}
+  return reply({available:true,continuous:data.continuous,tasks,counts,dispatch,dispatch_diagnostic,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
  }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
 }
 export async function onRequestPost({request,env}){
