@@ -7,7 +7,7 @@ const now=()=>Math.floor(Date.now()/1000);
 const eq=(a,b)=>{if(typeof a!=='string'||a.length<32||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;};
 export function configured(env,scope='continuous'){
  const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1');
- return !!env.DB&&env.EVENT_PREVIEW_ENABLED==='1'&&(scope==='manual'?batchEnabled(env):scope==='continuous'&&env.EVENT_CONTINUOUS_WAKE_ENABLED==='1')&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED!=='1'&&env.GH_REPO_OWNER==='anuroop258'&&env.GH_REPO_NAME==='autonomous-career-agent-cloud'&&!!env.GH_DISPATCH_TOKEN&&Number.isInteger(cap)&&cap>=1&&cap<=5;
+ return !!env.DB&&env.EVENT_PREVIEW_ENABLED==='1'&&(scope==='manual'?batchEnabled(env):scope==='continuous'&&env.EVENT_CONTINUOUS_WAKE_ENABLED==='1')&&env.OWNER_NATIVE_PORTAL_RUNS_ENABLED!=='1'&&env.GH_REPO_OWNER==='anuroop258'&&env.GH_REPO_NAME==='autonomous-career-agent-cloud'&&!!env.GH_DISPATCH_TOKEN&&Number.isInteger(cap)&&cap>=1&&cap<=100;
 }
 export const activeDispatchSql="SELECT dispatch_id,state FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') LIMIT 1";
 export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at)

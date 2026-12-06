@@ -38,7 +38,7 @@ export async function onRequestGet({request,env}){
    const active=await env.DB.prepare(activeDispatchSql).first();
    const used=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_continuous_dispatch WHERE created_at>?").bind(Math.floor(Date.now()/1000)-86400).first();
    const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||"1");
-   dispatch={schema_ready:true,continuous_ready:dispatchConfigured(env),manual_ready:dispatchConfigured(env,"manual"),active:active?{state:active.state}:null,used_24h:Number.isInteger(used?.n)?used.n:null,daily_limit:Number.isInteger(cap)&&cap>=1&&cap<=5?cap:null};
+   dispatch={schema_ready:true,continuous_ready:dispatchConfigured(env),manual_ready:dispatchConfigured(env,"manual"),active:active?{state:active.state}:null,used_24h:Number.isInteger(used?.n)?used.n:null,daily_limit:Number.isInteger(cap)&&cap>=1&&cap<=100?cap:null};
   }catch{}
   let dispatch_diagnostic=null;try{dispatch_diagnostic=await dispatchDiagnostics(env);}catch{}
   return reply({available:true,continuous:data.continuous,tasks,counts,dispatch,dispatch_diagnostic,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
