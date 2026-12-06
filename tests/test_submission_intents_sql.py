@@ -49,5 +49,15 @@ class TestSubmissionSchema(unittest.TestCase):
   db.execute("UPDATE event_submission_policy SET enabled=1")
   self.assertEqual(db.execute(sql,args).fetchone(),(102,))
   self.assertIsNone(db.execute(sql,args).fetchone())
+ def test_owner_batch_permit_requires_explicit_authorization_not_master_discovery(self):
+  import re
+  db=self.setup_execution()
+  db.execute("UPDATE event_automation_control SET enabled=0")
+  db.execute("UPDATE event_application_tasks SET origin='manual',payload=?",('{"source":"owner_url","owner_authorized_fill":true}',))
+  sql=re.search(r'const armed=await db\.prepare\(\x60(.*?)\x60\)\.bind', (ROOT/'functions/api/submission-intent.js').read_text(),re.S)[1]
+  args=(102,102,'t','l','permit',102,102-900)
+  self.assertIsNone(db.execute(sql,args).fetchone())
+  db.execute("UPDATE event_application_tasks SET payload=?",('{"source":"owner_url","owner_authorized_fill":true,"owner_authorized_submit":true}',))
+  self.assertEqual(db.execute(sql,args).fetchone(),(102,))
 
 if __name__=='__main__':unittest.main()

@@ -66,6 +66,7 @@ try:
         page.get_by_label("Exact application URL").fill("https://jobs.example.org/one\nhttps://jobs.example.org/two")
         queue_button=page.get_by_role("button",name="Queue URLs (fill only)")
         expect(queue_button).to_be_disabled()
+        expect(page.get_by_role("button",name="Start cloud execution (submit)")).to_be_disabled()
         expect(page.get_by_text("No interactive browser will be launched as a fallback.",exact=False)).to_be_visible()
         page.locator("form").filter(has=page.get_by_label("Exact application URL")).evaluate("(form) => form.requestSubmit()")
         expect(page.get_by_text("Cloud URL queue unavailable. No browser opened and no application started.")).to_be_visible()

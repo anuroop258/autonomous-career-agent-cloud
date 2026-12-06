@@ -177,8 +177,9 @@ export async function onRequestPost({request,env}){
   const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
   const intents=ledger?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE state IN ('RESERVED','UNCERTAIN') LIMIT 1").first():null;
   if(intents)return reply({detail:'Unresolved submission intent; reconcile before launching another job'},409);
-  const policy=ledger&&env.EVENT_AUTO_SUBMIT_ENABLED==='1'&&scoped&&reservation.scope==='continuous'&&provider==='railway'?await env.DB.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first():null;
-  const submissionEnabled=policy?.enabled===1;
+  const policy=ledger&&env.EVENT_AUTO_SUBMIT_ENABLED==='1'&&scoped&&provider==='railway'?await env.DB.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first():null;
+  const manualConsent=policy?.enabled===1&&reservation?.scope==='manual'?await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND origin='manual' AND state='QUEUED' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_submit')=1").bind(reservation.task_id).first():null;
+  const submissionEnabled=policy?.enabled===1&&(reservation?.scope==='continuous'||Boolean(manualConsent));
   if(ledger){
    const receipts=await env.DB.prepare("SELECT json_extract(t.payload,'$.target_url') AS url,'SUBMITTED' AS status FROM event_submission_intents i JOIN event_application_tasks t ON t.task_id=i.task_id WHERE i.state='CONFIRMED' LIMIT 10001").all();
    if(!receipts.success||history.results.length+receipts.results.length>10000)return reply({detail:'Confirmed application history unavailable'},503);
