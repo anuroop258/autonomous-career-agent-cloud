@@ -25,3 +25,16 @@ test("owner route cannot enable application execution or incident recovery",asyn
 test("owner route retains provider enable switch",async()=>{
  assert.equal((await onRequestPost({request:req("owner-secret",{provider:"railway",confirm_validation:true}),env:{...env(),PROVIDER_VALIDATION_ENABLED:"0"}})).status,503);
 });
+
+test("cloud browser readiness and saved login timestamps expose no session material",async()=>{
+ const e=env();e.EVENT_PREVIEW_ENABLED="1";e.RAILWAY_RUNNER_URL="https://autonomous-career-agent-private-data-production.up.railway.app";const original=e.DB.prepare;
+ e.DB.prepare=sql=>sql==="SELECT portal,updated_at FROM private_portal_sessions"?{all:async()=>({success:true,results:[{portal:"naukri",updated_at:1796536800,ciphertext:"encrypted-private",revision:"private-revision"},{portal:"linkedin",updated_at:1796536801},{portal:"invalid",updated_at:1796536802},{portal:"indeed",updated_at:"invalid"}]})}:original(sql);
+ const data=await (await onRequestGet({request:req("owner-secret"),env:e})).json();
+ assert.deepEqual(data.portal_sessions,{naukri:{saved_at:1796536800},linkedin:{saved_at:1796536801}});
+ assert.equal(data.portal_browser_configured,true);assert.equal(data.native_mode_blocked,true);assert.equal(data.native_portals.naukri,false);
+ assert.equal(data.portal_browser_mode_blocked,false);assert.equal(JSON.stringify(data).includes("encrypted-private"),false);assert.equal(JSON.stringify(data).includes("private-revision"),false);
+});
+test("session-store failure preserves independent operational controls",async()=>{
+ const e=env();const original=e.DB.prepare;e.DB.prepare=sql=>{if(sql.includes("private_portal_sessions"))throw Error("missing schema");return original(sql)};
+ const res=await onRequestGet({request:req("owner-secret"),env:e});assert.equal(res.status,200);const data=await res.json();assert.equal(data.portal_sessions,null);assert.equal(data.portal_browser_configured,false);
+});

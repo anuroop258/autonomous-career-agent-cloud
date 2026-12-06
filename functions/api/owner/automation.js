@@ -52,9 +52,23 @@ export async function onRequestGet({request,env}) {
       tasks=(result.tasks||[]).slice(0,20).map(t=>({task_id:t.task_id,portal:t.portal,status:t.status,requested_at:t.requested_at,updated_at:t.updated_at,operation:t.operation}));
     }
   } catch {}
+  // Metadata only. Never return portal cookies, session ciphertext or revision tokens.
+  let portalSessions=null;
+  if(env.DB) {
+    try {
+      const result=await env.DB.prepare("SELECT portal,updated_at FROM private_portal_sessions").all();
+      if(result.success&&Array.isArray(result.results)) {
+        portalSessions={};
+        for(const row of result.results) if(["naukri","linkedin","indeed","shine","timesjobs","glassdoor"].includes(row.portal)&&Number.isSafeInteger(row.updated_at)&&row.updated_at>0) portalSessions[row.portal]={saved_at:row.updated_at};
+      }
+    } catch {} // A missing session table must not hide the browser launch controls.
+  }
+  const browserConfigured=Boolean(env.DB&&env.EVENT_PREVIEW_ENABLED==="1"&&String(env.RAILWAY_RUNNER_API_KEY||"").length>=32&&String(env.RAILWAY_RUNNER_URL||"").replace(/\/$/,"")==="https://autonomous-career-agent-private-data-production.up.railway.app");
+  const browserBlocked=env.OWNER_NATIVE_PORTAL_RUNS_ENABLED==="1";
+  const nativeModeBlocked=env.EVENT_PREVIEW_ENABLED==="1";
   return reply({mode:"validation_only",applications_enabled:false,validation_enabled:env.PROVIDER_VALIDATION_ENABLED==="1",utc_day:new Date().toISOString().slice(0,10),
     providers:configured,runs,tasks,queue_available:queueAvailable,credits_measured:false,validation_available:validationAvailable,
-    automatic_scheduling_enabled:false,native_portals:portalReadiness(env)});
+    automatic_scheduling_enabled:false,native_portals:portalReadiness(env),portal_sessions:portalSessions,portal_browser_configured:browserConfigured,portal_browser_mode_blocked:browserBlocked,native_mode_blocked:nativeModeBlocked});
 }
 export async function onRequestPost({request,env}) {
   const denied=authorize(request,env); if(denied) return denied;

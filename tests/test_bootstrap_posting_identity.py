@@ -44,3 +44,23 @@ def test_incompatible_patch_stops_before_any_engine_import(tmp_path):
     (private/'runner'/'engine-compatibility.patch').write_text('--- a/fixture.py\n+++ b/fixture.py\n@@ -1 +1 @@\n-old = 1\n+old = 2\n')
     with pytest.raises(subprocess.CalledProcessError):apply_engine_patch(private,root)
     assert (root/'fixture.py').read_text()=='different = 1\n'
+
+def test_explicit_url_checks_identity_and_history_not_discovery_score():
+    import pytest
+    from event_runtime_bootstrap import exact_manual_candidate, ManualTargetRejected
+    row={'source':'ashby','job_key':'ashby:aiprise:fixture','title':'Senior Engineer','company':'AiPrise','job_url':BASE,'target_url':BASE+'/application','location':'London','employment_type':'Contract','description':'Five years experience'}
+    wanted=pinned_identity(BASE)
+    got=exact_manual_candidate(row,wanted,pinned_identity,lambda *_:False,Path('.'),[])
+    assert got['target_url']==BASE+'/application'
+    assert got['verified'] and got['eligible']
+    assert exact_manual_candidate({**row,'target_url':BASE.replace('/aiprise/','/other/')},wanted,pinned_identity,lambda *_:False,Path('.'),[]) is None
+    with pytest.raises(ManualTargetRejected,match='manual_already_applied'):
+        exact_manual_candidate(row,wanted,pinned_identity,lambda *_:True,Path('.'),[])
+    with pytest.raises(ManualTargetRejected,match='manual_target_excluded'):
+        exact_manual_candidate(row,wanted,pinned_identity,lambda *_:False,Path('.'),['AiPrise'])
+
+def test_hardcoded_vacancy_exclusions_removed():
+    import inspect
+    from event_runtime_bootstrap import select_candidate,selection_blocked
+    assert '41af4efa-a550-484e-afde-a9f5f3807eca' not in inspect.getsource(select_candidate)
+    assert selection_blocked({'job_key':'current','job_url':BASE,'target_url':BASE+'/application'},[{'job_key':'prior','job_url':BASE.replace('/aiprise/','/alias/')}],pinned_identity)

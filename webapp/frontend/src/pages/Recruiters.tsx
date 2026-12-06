@@ -5,7 +5,7 @@ import { PageHeader, ErrorBanner, StatusBadge, EmptyState } from "../components/
 type Provider = "github" | "apify" | "railway";
 type Run = { provider: Provider; request_id: string; day_utc: string; status: string; http_status: number | null; created_at: string; updated_at: string; workflow_status?: string; workflow_conclusion?: string | null; workflow_run_id?: string | null };
 type Task = { task_id: string; portal: string; status: string; requested_at: string; updated_at: string; operation: string };
-type State = { mode: string; applications_enabled: boolean; validation_enabled: boolean; validation_available?: boolean; utc_day: string; providers: Record<Provider,boolean>; runs: Run[]; tasks: Task[]; queue_available: boolean; credits_measured: boolean; automatic_scheduling_enabled: boolean; native_portals: Partial<Record<"naukri"|"indeed"|"linkedin"|"shine"|"timesjobs"|"glassdoor",boolean>> };
+type State = { mode: string; applications_enabled: boolean; validation_enabled: boolean; validation_available?: boolean; utc_day: string; providers: Record<Provider,boolean>; runs: Run[]; tasks: Task[]; queue_available: boolean; credits_measured: boolean; automatic_scheduling_enabled: boolean; native_portals: Partial<Record<"naukri"|"indeed"|"linkedin"|"shine"|"timesjobs"|"glassdoor",boolean>>; portal_sessions?:Record<string,{saved_at:number}>|null; portal_browser_configured?:boolean; portal_browser_mode_blocked?:boolean; native_mode_blocked?:boolean };
 const names: Record<Provider,string> = {github:"GitHub Actions",railway:"Railway",apify:"Apify"};
 const providers: Provider[] = ["github","railway","apify"];
 const endpoint="/api/owner/automation";
@@ -67,7 +67,7 @@ function CloudAutomation() {
       </form>
     </section>:<>
       {notice&&<p role="status">{notice}</p>}
-      <OperationalControls password={password} tasks={state.tasks} native={state.native_portals||{}} refresh={refresh}/>
+      <OperationalControls password={password} tasks={state.tasks} native={state.native_portals||{}} portalSessions={state.portal_sessions} browserConfigured={state.portal_browser_configured} browserModeBlocked={state.portal_browser_mode_blocked} nativeModeBlocked={state.native_mode_blocked} refresh={refresh}/>
 
       <section className="reference-panel" style={{marginBottom:16}}>
         <h2>Native execution history</h2><p>Existing cloud task records and cancellation.</p>
