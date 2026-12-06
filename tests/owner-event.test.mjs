@@ -146,3 +146,22 @@ test("review-ready applications can store and read the exact attempt draft witho
  f.db.prepare("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
  assert.deepEqual(await(await call(read,auth)).json(),{available:false});
 });
+
+
+test("review-ready retained browser status remains bound to current task outcome",async()=>{
+ const {onRequestPost,readRetainedHealth}=await import("../functions/api/owner/retained-browser-status.js");
+ const f=fixture();f.env.RAILWAY_RUNNER_API_KEY="r".repeat(40);
+ const id="12345678-1234-1234-1234-123456789abc";
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started) VALUES(?,?,?,?,?,?,?,?,?,?)").run(id,"job","{}","hash","ACTION_REQUIRED",1,1,"manual","ATS_REVIEW_READY",1);
+ const call=reason=>onRequestPost({env:f.env,request:new Request("https://example.test/api/owner/retained-browser-status",{method:"POST",headers:{Authorization:"Bearer "+f.env.RAILWAY_RUNNER_API_KEY},body:JSON.stringify({task_id:id,reason,verified:true,remaining:28800})})});
+ const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ assert.equal((await call("ATS_REVIEW_READY")).status,200);
+ assert.equal((await readRetainedHealth(db))[id].available,true);
+ f.db.prepare("UPDATE event_application_tasks SET state='DRY_RUN_READY',outcome='READY_TO_SUBMIT' WHERE task_id=?").run(id);
+ assert.deepEqual(await readRetainedHealth(db),{});
+ assert.equal((await call("READY_TO_SUBMIT")).status,200);
+ assert.equal((await readRetainedHealth(db))[id].available,true);
+ f.db.prepare("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
+ assert.deepEqual(await readRetainedHealth(db),{});
+ assert.equal((await call("READY_TO_SUBMIT")).status,409);
+});
