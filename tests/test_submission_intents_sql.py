@@ -16,7 +16,7 @@ class TestSubmissionSchema(unittest.TestCase):
   db.executescript((ROOT/'migrations/014_event_delivery_preview.sql').read_text())
   db.executescript((ROOT/'migrations/020_submission_intents.sql').read_text())
   db.executescript((ROOT/'migrations/023_submission_execution_fence.sql').read_text())
-  for col,typ in [('launch_started','INTEGER DEFAULT 1'),('origin',"TEXT DEFAULT 'continuous'"),('last_verified_at','INTEGER DEFAULT 100')]:
+  for col,typ in [('launch_started','INTEGER DEFAULT 1'),('origin',"TEXT DEFAULT 'continuous'"),('last_verified_at','INTEGER DEFAULT 100'),('resume_lease','TEXT')]:
    db.execute(f'ALTER TABLE event_application_tasks ADD COLUMN {col} {typ}')
   db.execute("CREATE TABLE tasks(status TEXT)")
   db.execute("CREATE TABLE event_automation_control(singleton INTEGER,enabled INTEGER)")
@@ -60,4 +60,16 @@ class TestSubmissionSchema(unittest.TestCase):
   db.execute("UPDATE event_application_tasks SET payload=?",('{"source":"owner_url","owner_authorized_fill":true,"owner_authorized_submit":true}',))
   self.assertEqual(db.execute(sql,args).fetchone(),(102,))
 
+ def test_parked_resume_permit_requires_original_lease_and_explicit_submit(self):
+  import re
+  db=self.setup_execution()
+  db.execute("UPDATE event_automation_control SET enabled=0")
+  db.execute("UPDATE event_application_tasks SET origin='manual',payload=?",('{"source":"official","parked_resume":true,"owner_authorized_fill":true,"owner_authorized_submit":true}',))
+  sql=re.search(r'const armed=await db\.prepare\(\x60(.*?)\x60\)\.bind', (ROOT/'functions/api/submission-intent.js').read_text(),re.S)[1]
+  args=(102,102,'t','l','permit',102,102-900)
+  self.assertIsNone(db.execute(sql,args).fetchone())
+  db.execute("UPDATE event_application_tasks SET resume_lease='original-lease'")
+  self.assertEqual(db.execute(sql,args).fetchone(),(102,))
+
 if __name__=='__main__':unittest.main()
+
