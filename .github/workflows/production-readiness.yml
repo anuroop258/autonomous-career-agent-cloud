@@ -61,7 +61,7 @@ jobs:
               with opener.open(urllib.request.Request(origin+'/',headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36','Accept':'text/html','Cache-Control':'no-cache'}),timeout=15) as r:
                   parser.feed(r.read(512000).decode())
           except urllib.error.HTTPError as e:print(json.dumps({'check':'frontend_http','http':e.code}))
-          markers=['Autonomous CareerAgent','Master automation controls','Application execution history','Open current running tab','Cloud URL queue unavailable','Individual portal controls','Open single vacancy preview','Encrypted login saved']
+          markers=['Start cloud execution (submit)','Queue URLs (fill only)','Open current running tab','Individual portal controls']
           found=set()
           for src in parser.src[:20]:
               url=urljoin(origin+'/',src)
