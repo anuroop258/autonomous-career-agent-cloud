@@ -7,10 +7,10 @@ import vacancy_ranking as vr
 class ManualIntegration(unittest.TestCase):
  def test_conflict_evidence_idempotent(self):
     task={'task_id':'4eccaf98-ba19-42ea-b040-e0976d4dadfe'}
-    with patch.object(bootstrap,'api',side_effect=[(422,{}),(200,{'content':base64.b64encode(b'fixture').decode()})]) as api:
+    with patch.object(bootstrap,'api',side_effect=[(422,{}),(200,{'type':'file','size':7,'sha':bootstrap.git_blob_sha(b'fixture'),'encoding':'none','content':''})]) as api:
         bootstrap.preserve_state_conflict('https://api.github.com/repos/example/fixture','fixture',task,'fixture')
         self.assertEqual(api.call_count,2)
-    with patch.object(bootstrap,'api',side_effect=[(422,{}),(200,{'content':base64.b64encode(b'different').decode()})]):
+    with patch.object(bootstrap,'api',side_effect=[(422,{}),(200,{'type':'file','size':9,'sha':bootstrap.git_blob_sha(b'different'),'encoding':'none','content':''})]):
         with self.assertRaises(RuntimeError):bootstrap.preserve_state_conflict('https://api.github.com/repos/example/fixture','fixture',task,'fixture')
  def test_required_terminal_ack(self):
     with patch.dict(bootstrap.os.environ,{'CLOUD_CONTROL_API_KEY':'fixture'}),patch.object(bootstrap,'api',return_value=(409,{})):
