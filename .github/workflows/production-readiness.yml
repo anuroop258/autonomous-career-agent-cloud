@@ -55,7 +55,7 @@ jobs:
                   if tag=='script':
                       src=dict(attrs).get('src')
                       if src:self.src.append(src)
-          # Recheck after merged unified master execution d962804.
+          # Recheck production after owner activation and failed exact-vacancy preview.
           parser=Scripts()
           try:
               with opener.open(urllib.request.Request(origin+'/',headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36','Accept':'text/html','Cache-Control':'no-cache'}),timeout=15) as r:
@@ -115,5 +115,5 @@ jobs:
           code, value = read('/api/worker/visible-dispatch-diagnostic', auth)
           visible = value.get('dispatch_counts') or []
           print(json.dumps({'check':'visible_dispatch','http':code,'counts':{x['status']:x['n'] for x in visible if isinstance(x,dict) and x.get('status') in ('dispatching','accepted','executing','completed','diagnostic_reserved','diagnostic_accepted','diagnostic_rejected','action_required','review_ready','workflow_failed','no_eligible_vacancy','persistence_incomplete') and type(x.get('n')) is int}}))
-          print('Read-only checks finished; no jobs launched, no writes, no deploy.')
+          print('Read-only checks finished; no jobs launched, no writes, no deploy. Latest activation check.')
           PY
