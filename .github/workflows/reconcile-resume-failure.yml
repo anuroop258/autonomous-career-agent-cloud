@@ -1,0 +1,65 @@
+name: Verified resume failure reconciliation
+on:
+  pull_request:
+    paths:
+      - 'functions/api/worker/reconcile-resume-failure.js'
+      - 'tests/reconcile-resume-failure.test.mjs'
+      - '.github/workflows/reconcile-resume-failure.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'functions/api/worker/reconcile-resume-failure.js'
+      - '.github/workflows/reconcile-resume-failure.yml'
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-resume-failure-reconciliation
+  cancel-in-progress: false
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-default-type=module --test tests/reconcile-resume-failure.test.mjs
+  production:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Apply only the reviewed pre-fill failure correction
+        env:
+          KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/reconcile-resume-failure'
+          key=os.environ['KEY'];revision='resume-prefill-20261206-v1'
+          def call(body=None):
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'X-API-Key':key,'Content-Type':'application/json','User-Agent':'CareerAgent-Reviewed-Recovery'})
+              try:
+                  with opener.open(req,timeout=35) as r:return r.status,json.loads(r.read(2048))
+              except urllib.error.HTTPError as e:
+                  try:return e.code,json.loads(e.read(2048))
+                  except Exception:return e.code,{}
+          for _ in range(18):
+              code,state=call()
+              if code==200 and state.get('revision')==revision:
+                  if state.get('repaired') is True:print('REVIEWED_REPAIR_ALREADY_COMPLETE');break
+                  if state.get('ledger_ready') is not True:raise SystemExit('Exact incident state unavailable; no writes')
+                  code,result=call({'revision':revision,'confirm':'VERIFIED_PRE_FILL_ABORT'})
+                  if code==200 and result.get('repaired') is True:print('REVIEWED_PREFILL_REPAIR_COMPLETE');break
+                  if code==409 and result.get('detail')=='Updated resume compiler not deployed; no writes':pass
+                  else:raise SystemExit('Repair not acknowledged; inspect ledger before retry: HTTP '+str(code))
+              elif code in (401,403):raise SystemExit('Authorization rejected')
+              time.sleep(15)
+          else:raise SystemExit('Deployment or compiler readiness unverified; no incident replay')
+          PY
