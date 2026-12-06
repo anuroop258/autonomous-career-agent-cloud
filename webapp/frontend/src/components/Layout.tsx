@@ -126,6 +126,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             </section>
           ))}
         </nav>
+        <div style={{display:"flex",gap:12,padding:"8px 16px",fontSize:12}}><a href="/privacy.html">Privacy policy</a><a href="/terms.html">Terms</a></div>
         <div className="mj-user-real" title={candidate}>
           <div className="mj-user-avatar-real"><UserRound size={17} /></div>
           <span>{candidate}</span>
