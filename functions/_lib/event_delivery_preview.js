@@ -50,7 +50,7 @@ export async function handle({request,env},role){
   // No lease tokens or logs exposed. Exact URLs available only to authenticated owner.
   const control=await stmt("SELECT enabled,updated_at FROM event_automation_control WHERE singleton=1").first();
   const health=(await stmt('SELECT service,state,detail,updated_at FROM event_service_health').all()).results.map(r=>({...r,fresh:r.updated_at>now()-(r.service==='worker'?45:900)}));
-  const continuous={enabled:control?.enabled===1,updated_at:control?.updated_at||0,mode:"dry_run",health,operational:control?.enabled===1&&['worker','discovery'].every(name=>health.some(r=>r.service===name&&r.fresh&&r.state==='READY'))};
+  const continuous={enabled:control?.enabled===1,updated_at:control?.updated_at||0,mode:"dry_run",active_listing_supported:true,health,operational:control?.enabled===1&&['worker','discovery'].every(name=>health.some(r=>r.service===name&&r.fresh&&r.state==='READY'))};
   if(new URL(request.url).searchParams.get('control')==='1')return json({continuous});
   const rows=await stmt('SELECT task_id,job_key,payload,state,attempt,outcome,updated_at,retry_after,resume_url,origin,stop_requested,launch_started,lease_until FROM event_application_tasks ORDER BY updated_at DESC LIMIT 100').all();return json({tasks:rows.results,continuous});
  }
