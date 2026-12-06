@@ -21,8 +21,8 @@ export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state
  ON CONFLICT DO NOTHING RETURNING dispatch_id`;
 export const manualReserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,scope,task_id)
  SELECT ?,'dispatching',?,?,'manual',t.task_id FROM event_application_tasks t
- WHERE t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1 AND t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=?
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url'))
+ WHERE t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=?
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state IN ('CLAIMED','UNKNOWN_OUTCOME') OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url' AND COALESCE(json_extract(payload,'$.parked_resume'),0)<>1))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))
@@ -63,7 +63,7 @@ export async function handle({request,env},role){
   if(b.action==='start'){
    const reservation=await db.prepare("SELECT scope,task_id FROM event_continuous_dispatch WHERE dispatch_id=? AND state IN ('dispatching','accepted')").bind(b.dispatch_id).first();
    if(!reservation||!configured(env,reservation.scope))return response({detail:'Dispatch disabled or reservation unavailable'},409);
-   const row=await db.prepare("UPDATE event_continuous_dispatch SET state='running',workflow_run_id=?,updated_at=? WHERE dispatch_id=? AND scope=? AND state IN ('dispatching','accepted') AND ((scope='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (scope='manual' AND EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id=event_continuous_dispatch.task_id AND state='QUEUED' AND origin='manual' AND json_extract(payload,'$.source')='owner_url' AND stop_requested=0))) RETURNING dispatch_id,scope").bind(b.workflow_run_id,t,b.dispatch_id,reservation.scope).first();
+   const row=await db.prepare("UPDATE event_continuous_dispatch SET state='running',workflow_run_id=?,updated_at=? WHERE dispatch_id=? AND scope=? AND state IN ('dispatching','accepted') AND ((scope='continuous' AND EXISTS(SELECT 1 FROM event_automation_control WHERE singleton=1 AND enabled=1)) OR (scope='manual' AND EXISTS(SELECT 1 FROM event_application_tasks WHERE task_id=event_continuous_dispatch.task_id AND state='QUEUED' AND origin='manual' AND ((json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1) OR (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL)) AND stop_requested=0))) RETURNING dispatch_id,scope").bind(b.workflow_run_id,t,b.dispatch_id,reservation.scope).first();
    return row?response({ok:true}):response({detail:'Reservation not authorized'},409);
   }
   if(b.action==='finish'&&['finished','blocked'].includes(b.result)){

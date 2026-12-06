@@ -4,7 +4,7 @@ class DispatchSQL(unittest.TestCase):
  def setUp(self):
   self.db=sqlite3.connect(':memory:')
   self.db.executescript("""CREATE TABLE event_automation_control(singleton INTEGER,enabled INTEGER);INSERT INTO event_automation_control VALUES(1,1);
-  CREATE TABLE event_application_tasks(origin TEXT,state TEXT,stop_requested INTEGER,retry_after INTEGER,task_id TEXT,payload TEXT,created_at INTEGER);
+  CREATE TABLE event_application_tasks(origin TEXT,state TEXT,stop_requested INTEGER,retry_after INTEGER,task_id TEXT,payload TEXT,created_at INTEGER,resume_lease TEXT);
   CREATE TABLE tasks(status TEXT);""")
   self.db.executescript((ROOT/'migrations/021_continuous_dispatch.sql').read_text())
   self.db.executescript((ROOT/'migrations/022_owner_url_dispatch_scope.sql').read_text())
@@ -35,6 +35,9 @@ class DispatchSQL(unittest.TestCase):
   self.db.execute("UPDATE event_application_tasks SET state='ACTION_REQUIRED' WHERE task_id='first'")
   self.db.execute("UPDATE event_continuous_dispatch SET state='finished'")
   self.assertEqual(self.reserve_manual('b'),('b','second'))
+ def test_parked_resume_uses_existing_manual_lane(self):
+  self.db.execute("INSERT INTO event_application_tasks(origin,state,stop_requested,retry_after,task_id,payload,created_at,resume_lease) VALUES('manual','QUEUED',0,0,'resumed','{\"source\":\"official\",\"parked_resume\":true}',1,'previous-lease')")
+  self.assertEqual(self.reserve_manual(),('a','resumed'))
  def test_manual_scope_respects_cap_and_unknown(self):
   self.owner_url('first',1);self.owner_url('second',2)
   self.assertEqual(self.reserve_manual(cap=1),('a','first'))

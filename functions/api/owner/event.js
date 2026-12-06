@@ -1,4 +1,5 @@
 import {handle} from "../../_lib/event_delivery_preview.js";
+import {providerIdentity} from "../../_lib/submission_contract.js";
 import {queueOwnerUrls,batchEnabled} from "../../_lib/owner_url_batch.js";
 import {wake,configured as dispatchConfigured,activeDispatchSql} from "../../_lib/continuous_dispatch.js";
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
@@ -85,6 +86,32 @@ export async function onRequestPost({request,env}){
   return gateway(request,env,b);
  }
  if(b.action==="cancel"&&typeof b.task_id==="string"&&b.task_id.length<=100&&Object.keys(b).every(k=>["action","task_id"].includes(k)))return gateway(request,env,b);
+ if(b.action==="resume_parked"){
+  if(request.headers.get("Origin")!==new URL(request.url).origin)return reply({detail:"Incorrect origin"},403);
+  if(typeof b.task_id!=="string"||!/^[a-f0-9-]{36}$/.test(b.task_id)||b.confirm_no_submission!==true||typeof b.confirm_submit!=="boolean"||Object.keys(b).some(k=>!["action","task_id","confirm_no_submission","confirm_submit"].includes(k)))return reply({detail:"Explicit original-tab verification required"},400);
+  if(!dispatchConfigured(env,"manual")||String(env.RAILWAY_RUNNER_API_KEY||"").length<32||String(env.RAILWAY_RUNNER_URL||"").replace(/\/$/,"")!=="https://autonomous-career-agent-private-data-production.up.railway.app")return reply({detail:"Retained browser dispatch not configured"},409);
+  try{
+   const db=env.DB;
+   const row=await db.prepare("SELECT payload,payload_hash,lease,origin FROM event_application_tasks WHERE task_id=? AND state='ACTION_REQUIRED' AND outcome IN ('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK') AND attempt<3 AND lease IS NOT NULL AND launch_started=1 AND stop_requested=0 AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE task_id=event_application_tasks.task_id)").bind(b.task_id).first();
+   if(!row)return reply({detail:"No resumable original application"},409);
+   const p=JSON.parse(row.payload);
+   if(b.confirm_submit){
+    const policy=await db.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first();
+    if(env.EVENT_AUTO_SUBMIT_ENABLED!=="1"||policy?.enabled!==1||!providerIdentity(p.target_url))return reply({detail:"Verified submission is unavailable for this vacancy"},409);
+   }
+   const r=await fetch("https://autonomous-career-agent-private-data-production.up.railway.app/workspace/parked-status",{method:"POST",redirect:"manual",signal:AbortSignal.timeout(8000),headers:{Authorization:"Bearer "+env.RAILWAY_RUNNER_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({task_id:b.task_id,ready:true})});
+   if(!r.ok)return reply({detail:"Original browser unavailable or vacancy not restored"},409);
+   const live=await r.json(),url=live.resume_url;
+   if(live.task_id!==b.task_id||typeof url!=="string"||!url.startsWith("https://")||(url!==p.target_url&&(!providerIdentity(url)||providerIdentity(url)!==providerIdentity(p.target_url))))return reply({detail:"Original vacancy identity changed"},409);
+   const t=Math.floor(Date.now()/1000),stamp=new Date().toISOString();
+   const payload=JSON.stringify({...p,verified_at:stamp,parked_resume:true,owner_authorized_fill:true,owner_authorized_submit:b.confirm_submit});
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload))),x=>x.toString(16).padStart(2,"0")).join("");
+   const result=await db.prepare("UPDATE event_application_tasks SET state='QUEUED',origin='manual',resume_lease=lease,resume_url=?,payload=?,payload_hash=?,lease=NULL,lease_until=NULL,outcome=NULL,retry_after=0,launch_started=0,updated_at=? WHERE task_id=? AND state='ACTION_REQUIRED' AND outcome IN ('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK') AND lease=? AND payload_hash=? AND attempt<3 AND stop_requested=0 AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE task_id=event_application_tasks.task_id) RETURNING task_id").bind(url,payload,hash,t,b.task_id,row.lease,row.payload_hash).first();
+   if(!result)return reply({detail:"Original application state changed"},409);
+   let dispatch=null;try{dispatch=await(await wake(env)).json();}catch{dispatch={status:"wake_unavailable"};}
+   return reply({queued:true,task_id:result.task_id,dispatch},202);
+  }catch{return reply({detail:"Resume acknowledgement unavailable; check queue before retry"},503);}
+ }
  if(b.action==="confirm_human_resume"&&b.verified===true&&b.confirm_no_submission===true&&Object.keys(b).every(k=>["action","task_id","pause_reason","verified","confirm_no_submission"].includes(k)))return gateway(request,env,b);
  if(b.action==="quarantine_uncertain"&&b.worker_terminated===true&&b.confirm_no_retry===true&&Object.keys(b).every(k=>["action","task_id","expected_updated_at","worker_terminated","confirm_no_retry"].includes(k)))return gateway(request,env,b);
  if(b.action==="enqueue_url_batch"){
