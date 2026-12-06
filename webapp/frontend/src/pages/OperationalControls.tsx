@@ -19,7 +19,7 @@ async function jsonReq<T>(url:string,headers:Record<string,string>,body?:unknown
  if(!r.ok)throw Error(v.detail||v.error||`HTTP ${r.status}`);
  return v as T;
 }
-export default function OperationalControls({password,tasks,native,refresh}:{password:string;tasks:Task[];native:Partial<Record<Portal,boolean>>;refresh:()=>Promise<void>}){
+export default function OperationalControls({password,tasks,native,portalSessions,browserConfigured,browserModeBlocked,nativeModeBlocked,refresh}:{password:string;tasks:Task[];native:Partial<Record<Portal,boolean>>;portalSessions?:Record<string,{saved_at:number}>|null;browserConfigured?:boolean;browserModeBlocked?:boolean;nativeModeBlocked?:boolean;refresh:()=>Promise<void>}){
  const [event,setEvent]=useState<EventState|null>(null),[err,setErr]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  const [url,setUrl]=useState("");
  const [batchResults,setBatchResults]=useState<BatchResult[]>([]),[filter,setFilter]=useState("all"),[updated,setUpdated]=useState<number|null>(null);
@@ -60,6 +60,20 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
    if(result.mode!=="live_observer"||u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.search||u.username||u.password||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash))throw Error("Invalid observer link");
    if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
   }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+ }
+ async function openPortalBrowser(portal:Portal){
+  if(opening.current||busy)return;
+  opening.current=true;setBusy(true);setErr("");setMessage("");
+  const tab=window.open("about:blank","_blank");
+  if(tab)tab.opener=null;
+  try{
+   const result=await jsonReq<{url:string;mode:string;expires_in:number}>("/api/owner/browser-workspace",headers,{portal});
+   const u=new URL(result.url);
+   if(result.mode!=="manual_only"||u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.search||u.username||u.password||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash)||!Number.isInteger(result.expires_in)||result.expires_in<1||result.expires_in>60)throw Error("Invalid private portal browser ticket");
+   setMessage(titles[portal]+" private cloud Chrome authorized. Sign in or resolve any interruption yourself; save login inside the browser before closing. No automated application has started.");
+   if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
+  }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}
+  finally{opening.current=false;setBusy(false);}
  }
  const c=event?.continuous;const dispatch=event?.dispatch;
  const counts=event?.available?event.counts:undefined;
@@ -123,15 +137,23 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {!event?.owner_url_batch_enabled&&c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
  <p>Previously attempted and uncertain vacancies are protected against duplicate execution. Native portal links use their separate portal controls.</p>
  </form>{batchResults.length>0&&<div className="ops-batch" aria-label="Batch results">{batchResults.map((r,i)=><div key={`${i}:${r.url}`}><span className="ops-url">{r.url}</span><StatusBadge status={r.state}/>{r.outcome&&<small>{r.outcome}</small>}</div>)}</div>}</section>
- <section className="reference-panel" style={{marginBottom:16}}>
- <h2>Individual portal controls</h2><p>Native portal search is independent of exact-URL automation. The existing GitHub runner may submit real applications; cloud Start is locked until the portal passes live readiness and has owner approval.</p>
+ <section className="reference-panel ops-section" aria-label="Individual portal controls">
+ <div className="ops-title"><div><h2>Individual portal controls</h2><p>Use the existing remote Chrome from any device. Saved login state is not proof of an authenticated session.</p></div></div>
+ {nativeModeBlocked&&<p className="ops-warning">Unattended native runners remain locked while the external ATS gateway is enabled. Do not switch off the working gateway merely to enable a native runner.</p>}
+ {browserConfigured===false&&<p className="ops-warning">Private browser credentials or the event gateway are not configured.</p>}
+ {browserModeBlocked&&<p className="ops-warning">Private manual browser access is locked while native execution mode is enabled.</p>}
+ {c?.enabled&&<p>Stop master automation and reconcile pending work before launching an independent manual portal session. A live interrupted ATS task uses its own intervention link below.</p>}
  <label>Cloud limit per run <select value={maxJobs} onChange={e=>setMaxJobs(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>
- <div style={{overflowX:"auto"}}><table className="my-table"><thead><tr><th>Portal</th><th>Cloud status</th><th>Cloud Start / Stop</th><th>Local manual</th><th>Browser session</th></tr></thead><tbody>
- {PORTALS.map(p=>{const task=tasks.find(t=>t.portal===p&&active(t.status));return <tr key={p}><td>{titles[p]}</td><td>{task?.status||(native[p]?"Ready for owner-approved start":"Not verified")}</td>
- <td><div style={{display:"flex",gap:6}}><button className="my-btn dark" disabled={busy||!native[p]||tasks.some(t=>active(t.status))} onClick={()=>{if(window.confirm(`Start the existing ${titles[p]} cloud runner for up to ${maxJobs} job(s)? This may submit real applications.`))void act("/api/owner/portal",{action:"start",portal:p,max_jobs:maxJobs,confirm_submission:true});}}>Start</button><button className="my-btn" disabled={busy||!task||task.status==="stopping"} onClick={()=>{if(task&&window.confirm(`Stop only ${titles[p]}?`))void act("/api/owner/portal",{action:"stop",portal:p,task_id:task.task_id});}}>Stop</button></div></td>
- <td><a href={localUrl+"/#/recruiters"} target="_blank" rel="noreferrer">Local Start / Stop</a></td><td><a href={localUrl+"/#/recruiters"} target="_blank" rel="noreferrer">Open / capture locally</a></td></tr>})}
- </tbody></table></div>
- <p>Local controls require the updated FastAPI service on your laptop. No public CDP or browser credentials are exposed.</p>
+ <div className="ops-portals">{PORTALS.map(p=>{const task=tasks.find(t=>t.portal===p&&active(t.status));const saved=portalSessions?.[p]?.saved_at;const blocked=busy||browserConfigured===false||browserModeBlocked===true||c?.enabled===true||tasks.some(t=>active(t.status))||Boolean(dispatch?.active)||Boolean(event?.tasks.some(t=>["QUEUED","CLAIMED","UNKNOWN_OUTCOME"].includes(t.state)));return <article className="ops-portal" key={p} aria-label={titles[p]+" portal controls"}>
+  <div className="ops-title"><strong>{titles[p]}</strong><StatusBadge status={task?.status||(native[p]?"Native ready":"Native not verified")}/></div>
+  <p>{saved?"Encrypted login saved "+new Date(saved*1000).toLocaleString():portalSessions==null?"Saved login status unavailable":"No saved cloud login recorded"}</p>
+  <div className="ops-portal-actions"><button className="my-btn dark" disabled={blocked} onClick={()=>void openPortalBrowser(p)}>Open {titles[p]} cloud browser</button>
+  <button className="my-btn" disabled={busy||!native[p]||tasks.some(t=>active(t.status))} onClick={()=>{if(window.confirm(`Start the existing ${titles[p]} cloud runner for up to ${maxJobs} job(s)? This may submit real applications.`))void act("/api/owner/portal",{action:"start",portal:p,max_jobs:maxJobs,confirm_submission:true});}}>Start native automation</button>
+  <button className="my-btn" disabled={busy||!task||task.status==="stopping"} onClick={()=>{if(task&&window.confirm(`Stop only ${titles[p]}?`))void act("/api/owner/portal",{action:"stop",portal:p,task_id:task.task_id});}}>Stop</button></div>
+  <small>{p==="indeed"?"Use manual cloud browser for verification and applications.":p==="linkedin"?"Use manual browser for portal access; unattended automation requires an authorized integration.":"Manual cloud browser is separate from the existing unattended runner."}</small>
+ </article>})}</div>
+ <p>Manual cloud browser: mouse and keyboard, login, verification, and manual application submission. Use Save login in Chrome and then refresh this page. No laptop or local CDP is required. Native automation buttons reflect actual controller readiness; opening Chrome alone does not start the native agent.</p>
+ <details><summary>Local fallback</summary><p><a href={localUrl+"/#/recruiters"} target="_blank" rel="noreferrer">Open original local controls</a> (requires your laptop).</p></details>
  </section>
  <section className="reference-panel" style={{marginBottom:16}}><h2>Action required</h2><p>Live verification uses the original remote tab. Open the private interruption link only when assistance is required. Do not submit during a fill-only run.</p>
  {actionRequired.length===0?<p>{event?.available?"No event task needs review.":"Event queue not connected."}</p>:actionRequired.map(t=><article key={t.task_id}><strong>{t.title} — {t.company}</strong><p>{t.outcome||t.state}. Do not restart an uncertain submission. Use the private intervention console when configured; opening the vacancy is not same-tab continuation.</p>{/^https:\/\//.test(t.target_url)&&<a href={t.target_url} target="_blank" rel="noreferrer">Review vacancy</a>}{t.live_human_pause&&<div style={{border:"1px solid var(--border, #888)",padding:10,marginTop:8}}><p><strong>Manual verification window is open.</strong> Automation is paused and the worker retains its lease.</p><button className="my-btn dark" disabled={busy} onClick={()=>void openInterrupted(t.task_id)}>Open interrupted browser</button><p>Complete CAPTCHA, OTP or login in the existing tab. Return to the original vacancy, then resume. If already connected, use the existing private Chrome tab.</p><button className="my-btn dark" disabled={busy} onClick={()=>{if(window.confirm("I completed verification manually, returned to the original vacancy, and did not submit an application."))void act("/api/owner/event",{action:"confirm_human_resume",task_id:t.task_id,pause_reason:String(t.outcome).replace("HUMAN_PAUSE:",""),verified:true,confirm_no_submission:true});}}>Resume verified live tab</button><p>Limited to the current bounded Railway run. If the browser closes or the pause expires, same-tab continuation is not available.</p></div>}{t.quarantine_available&&<p><button className="my-btn" disabled={busy} onClick={()=>{if(window.confirm("Only continue after verifying the original worker has terminated. Permanently block this vacancy from automated retries; keep its outcome uncertain and preserve its history. This does not confirm an application was submitted or not submitted."))void act("/api/owner/event",{action:"quarantine_uncertain",task_id:t.task_id,expected_updated_at:t.updated_at,worker_terminated:true,confirm_no_retry:true});}}>Quarantine failed vacancy (no retry)</button></p>}</article>)}
