@@ -16,10 +16,14 @@ jobs:
       - name: Check existing production endpoints without any writes
         env:
           CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          CF_API: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACTOR_API: ${{ secrets.APIFY_API_TOKEN || secrets.APIFY_TOKEN }}
         run: |
           python - <<'PY'
           import hashlib, hmac, json, os, urllib.request, urllib.error
 
+          print(json.dumps({'check':'management_credentials','cloudflare_api_present':bool(os.environ.get('CF_API')),'cloudflare_account_present':bool(os.environ.get('CF_ACCOUNT')),'apify_api_present':bool(os.environ.get('ACTOR_API'))}))
           origin = 'https://autonomous-career-agent-cloud.pages.dev'
           control = os.environ.get('CONTROL_KEY', '')
           if len(control) < 32:
