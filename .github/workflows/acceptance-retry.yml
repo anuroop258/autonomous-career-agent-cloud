@@ -1,0 +1,92 @@
+name: Exact authorized acceptance retry
+on:
+  push:
+    branches: ['audit/live-acceptance-220b599']
+    paths: ['.github/workflows/acceptance-retry.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: career-agent-acceptance-retry
+  cancel-in-progress: false
+jobs:
+  retry:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - name: Recover only the existing never-launched owner request and inspect real outcome
+        env:
+          OWNER: ${{ secrets.AUTOMATION_PASSWORD }}
+          CONTROL: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os,json,time,urllib.request,urllib.error
+          from urllib.parse import urlsplit
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          op=urllib.request.build_opener(NoRedirect())
+          origin='https://autonomous-career-agent-cloud.pages.dev'
+          repo='anuroop258/autonomous-career-agent-cloud'
+          task='511f2e00-55f0-4cdd-b2b7-17fbb26f5f0a'
+          url='https://jobs.lever.co/drivetrain/bc1c17bc-86ac-4f00-a1e3-0eb85aae4fdc/apply'
+          def request(destination,headers,body=None):
+              try:
+                  req=urllib.request.Request(destination,headers={'User-Agent':'CareerAgent-acceptance/1','Content-Type':'application/json',**headers},data=None if body is None else json.dumps(body).encode(),method='GET' if body is None else 'POST')
+                  with op.open(req,timeout=25) as r:return r.status,json.loads(r.read(1000000))
+              except urllib.error.HTTPError as e:return e.code,{}
+              except Exception as e:return 0,{'error_type':type(e).__name__}
+          owner={'X-Automation-Password':os.environ['OWNER'],'Origin':origin}
+          control={'X-API-Key':os.environ['CONTROL']}
+          gh={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'}
+          def state():
+              code,d=request(origin+'/api/owner/event',owner)
+              if code!=200 or d.get('available') is not True:raise SystemExit('OWNER_STATE_UNAVAILABLE')
+              t=next((x for x in d.get('tasks',[]) if x.get('task_id')==task),None)
+              if not t or t.get('target_url')!=url:raise SystemExit('TASK_IDENTITY_CHANGED')
+              return d,t
+          d,t=state()
+          assert t.get('state')=='BLOCKED' and t.get('outcome')=='JOB_REVERIFICATION_FAILED' and t.get('stop_requested') is False
+          code,a=request(origin+'/api/worker/event-runtime?audit=1',control)
+          old=next((x for x in a.get('tasks',[]) if x.get('task_id')==task),{})
+          assert code==200 and old.get('target_url')==url and old.get('source')=='owner_url' and old.get('launch_started')==0 and old.get('attempt')==1 and old.get('lease_until',0)<=time.time()
+          assert d.get('submission',{}).get('enabled') is True and d.get('submission',{}).get('available') is True
+          assert d.get('dispatch',{}).get('active') is None
+          # No blind resubmission. Only repeat the exact owner queue request if a
+          # successful response explicitly says nothing was queued (old deployment).
+          for i in range(6):
+              code,ack=request(origin+'/api/owner/event',owner,{'action':'enqueue_url_batch','urls':[url],'confirm_submit':True})
+              if code!=202:raise SystemExit('QUEUE_ACK_UNAVAILABLE_DO_NOT_REPEAT '+str(code))
+              rows=ack.get('results',[])
+              print('ACCEPTANCE_QUEUE',json.dumps({'http':code,'queued':ack.get('queued'),'results':[{'state':x.get('state'),'task_id':x.get('task_id'),'recovered_prelaunch':x.get('recovered_prelaunch')} for x in rows],'dispatch':ack.get('dispatch')}),flush=True)
+              if ack.get('queued')==1:
+                  assert len(rows)==1 and rows[0].get('task_id')==task and rows[0].get('recovered_prelaunch') is True
+                  break
+              if len(rows)!=1 or rows[0].get('state')!='PREVIOUS_ATTEMPT':raise SystemExit('QUEUE_NOT_RECOVERABLE')
+              time.sleep(12)
+              _,t=state()
+              if (t.get('state'),t.get('outcome'))!=('BLOCKED','JOB_REVERIFICATION_FAILED'):raise SystemExit('STATE_CHANGED_DO_NOT_REPEAT')
+          else:raise SystemExit('RETRY_DEPLOYMENT_OR_GUARD_UNAVAILABLE')
+          dispatch=(ack.get('dispatch') or {}).get('dispatch_id')
+          deadline=time.monotonic()+400
+          last=None
+          while time.monotonic()<deadline:
+              d,t=state()
+              key=(t.get('state'),t.get('outcome'))
+              if key!=last:
+                  print('ACCEPTANCE_TASK',json.dumps({'task_id':task,'state':key[0],'outcome':key[1],'retained_browser':t.get('retained_browser'),'draft_available':t.get('draft_available')}),flush=True)
+                  last=key
+              if key[0] in ('SUBMITTED','BLOCKED','UNKNOWN_OUTCOME','CANCELLED','ACTION_REQUIRED','DRY_RUN_READY'):
+                  if dispatch:
+                      code,r=request('https://api.github.com/repos/'+repo+'/actions/workflows/continuous-fill.yml/runs?event=workflow_dispatch&per_page=30',gh)
+                      for item in r.get('workflow_runs',[]):
+                          if item.get('display_title')=='Continuous fill '+dispatch:
+                              print('ACCEPTANCE_EXECUTION',json.dumps({'id':item.get('id'),'status':item.get('status'),'conclusion':item.get('conclusion')}),flush=True)
+                              if item.get('status')=='completed':
+                                  if key==('SUBMITTED','SUBMITTED') and item.get('conclusion')=='success':raise SystemExit(0)
+                                  raise SystemExit('TERMINAL_OUTCOME_NOT_CONFIRMED')
+                  elif key[0]!='SUBMITTED':raise SystemExit('TERMINAL_OUTCOME_NOT_CONFIRMED')
+              time.sleep(8)
+          raise SystemExit('OBSERVATION_LIMIT_NO_RETRY')
+          PY
