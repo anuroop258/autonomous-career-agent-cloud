@@ -80,6 +80,8 @@ export default function OperationalControls({password,tasks,native,portalSession
   finally{opening.current=false;setBusy(false);}
  }
  const c=event?.continuous;const dispatch=event?.dispatch;
+ const blockers=(event?.dispatch_diagnostic?.reasons||[]).filter(r=>!['NO_READY_VACANCY','CONTINUOUS_STOPPED','APPLICATION_CLAIMED','DISPATCH_ACTIVE'].includes(r));
+ const blockerLabels:Record<string,string>={UNKNOWN_APPLICATION_OUTCOME:'An earlier application has an unconfirmed outcome',EXPIRED_APPLICATION_LEASE:'An application lease expired',NATIVE_EXECUTION_ACTIVE:'A native portal execution owns the browser lane',VISIBLE_EXECUTION_ACTIVE:'A browser preview owns the execution lane',DISPATCH_RECONCILIATION_REQUIRED:'A dispatch needs reconciliation',DAILY_DISPATCH_LIMIT_REACHED:'Rolling 24-hour execution limit reached',MANUAL_QUEUE_NOT_READY:'A manual URL is not ready for execution',DISPATCH_NOT_CONFIGURED:'Cloud dispatch is not configured'};
  const counts=event?.available?event.counts:undefined;
  const n=(...states:string[])=>counts?states.reduce((sum,s)=>sum+(counts[s]||0),0):"—";
  const current=event?.tasks.find(t=>t.state==="CLAIMED");
@@ -130,6 +132,8 @@ export default function OperationalControls({password,tasks,native,portalSession
  </section>
  <section className="reference-panel ops-section" hidden={view!=="Overview"}>
  <div className="ops-title"><h2>Master automation controls</h2><StatusBadge status={c?.enabled?"ON requested":"OFF"}/></div>
+ {blockers.length>0&&<div className="ops-warning" role="status"><strong>Execution blockers</strong><ul>{blockers.map(r=><li key={r}>{blockerLabels[r]||r}</li>)}</ul><p>These are live ledger checks, not estimated progress.</p></div>}
+ {event?.dispatch_diagnostic&&<p>Ready discovered jobs: {event.dispatch_diagnostic.counts.continuous_ready??"—"} · Ready manual jobs: {event.dispatch_diagnostic.counts.manual_ready??"—"} · Uncertain outcomes: {event.dispatch_diagnostic.counts.unknown_outcomes??"—"}</p>}
  {!dispatch?.continuous_ready&&<p className="ops-warning">Automatic dispatch is not configured in production. Cloud execution cannot start until the production dispatcher is configured.</p>}
  {dispatch?.active?.state==="blocked"&&<p className="ops-warning">A previous dispatch needs reconciliation. No automatic retry will be attempted.</p>}
  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
