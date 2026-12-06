@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {repair,onRequest} from '../functions/api/worker/reconcile-resume-failure.js';
+const TASK='7a1099d7-32b8-4ff8-bd8e-a5aadce01ed0',D='e8518892-42fb-4501-b099-ae72775c2a7a';
+function fixture(){
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec("CREATE TABLE event_application_tasks(task_id TEXT,origin TEXT,state TEXT,outcome TEXT,attempt INTEGER,launch_started INTEGER,lease TEXT,lease_until INTEGER,stop_requested INTEGER,updated_at INTEGER); CREATE TABLE event_continuous_dispatch(dispatch_id TEXT,workflow_run_id TEXT,scope TEXT,state TEXT,result TEXT,updated_at INTEGER);CREATE TABLE event_submission_intents(task_id TEXT,state TEXT);CREATE TABLE tasks(status TEXT);CREATE TABLE visible_fill_requests(status TEXT);");
+ sqlite.prepare("INSERT INTO event_application_tasks VALUES(?,'continuous','UNKNOWN_OUTCOME','UNKNOWN',1,1,'lease',10,0,1)").run(TASK);
+ sqlite.prepare("INSERT INTO event_continuous_dispatch VALUES(?,'47642122803','continuous','blocked','review_required',1)").run(D);
+ const wrap=(s,args=[])=>({s,args,bind:(...a)=>wrap(s,a),first:async()=>sqlite.prepare(s).get(...args)});
+ const db={prepare:s=>wrap(s),batch:async qs=>{sqlite.exec('BEGIN');try{const out=qs.map((q,i)=>{const x=sqlite.prepare(q.s);if(!i){x.get(...q.args);return {success:true}}return {success:true,meta:{changes:Number(x.run(...q.args).changes)}}});sqlite.exec('COMMIT');return out}catch(e){sqlite.exec('ROLLBACK');throw e}}};
+ return {sqlite,db}
+}
+test('only exact reviewed prefill incident is retired, never requeued',async()=>{const f=fixture();await repair(f.db,20);assert.deepEqual({...f.sqlite.prepare('SELECT state,outcome,stop_requested FROM event_application_tasks').get()},{state:'BLOCKED',outcome:'RESUME_TAILORING_REQUIRED',stop_requested:1});assert.deepEqual({...f.sqlite.prepare('SELECT state,result FROM event_continuous_dispatch').get()},{state:'finished',result:'verified_prefill_failure_no_retry'});assert.equal(f.sqlite.prepare('SELECT count(*) n FROM event_continuous_dispatch').get().n,1)});
+test('intent, active work, unexpired lease or changed identity prevent all writes',async()=>{for(const sql of ["INSERT INTO event_submission_intents VALUES('"+TASK+"','CONFIRMED')","INSERT INTO event_submission_intents VALUES('other','UNCERTAIN')","INSERT INTO tasks VALUES('running')","INSERT INTO visible_fill_requests VALUES('executing')","UPDATE event_application_tasks SET lease_until=30","UPDATE event_continuous_dispatch SET workflow_run_id='other'"]){const f=fixture();f.sqlite.exec(sql);await assert.rejects(repair(f.db,20));assert.equal(f.sqlite.prepare('SELECT state FROM event_application_tasks').get().state,'UNKNOWN_OUTCOME');assert.equal(f.sqlite.prepare('SELECT state FROM event_continuous_dispatch').get().state,'blocked')}});
+test('read-only status is authenticated',async()=>{const f=fixture(),key='k'.repeat(40),env={DB:f.db,CLOUD_CONTROL_API_KEY:key};const url='https://autonomous-career-agent-cloud.pages.dev/api/worker/reconcile-resume-failure';assert.equal((await onRequest({request:new Request(url),env})).status,401);const r=await onRequest({request:new Request(url,{headers:{'X-API-Key':key}}),env});assert.equal(r.status,200);assert.equal((await r.json()).ledger_ready,true);assert.equal(f.sqlite.prepare('SELECT state FROM event_application_tasks').get().state,'UNKNOWN_OUTCOME')});
