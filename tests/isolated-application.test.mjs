@@ -69,3 +69,33 @@ test('lost metadata, mismatched run and transactional race never unlock',async()
   assert.equal(await isolateEndedApplication(f.env,fetcher,f.t),false);assert.equal(f.db.prepare("SELECT stop_requested FROM event_application_tasks WHERE task_id='old'").get().stop_requested,0);
  }
 });
+
+
+import {queueOwnerUrls} from '../functions/_lib/owner_url_batch.js';
+function prelaunchFixture(){
+ const f=fixture();
+ f.db.exec("DELETE FROM event_submission_intents; UPDATE event_continuous_dispatch SET state='finished';");
+ const p={source:'owner_url',owner_authorized_fill:true,owner_authorized_submit:true,job_url:oldUrl,target_url:oldUrl,verified_at:new Date((f.t-700)*1000).toISOString()};
+ f.db.prepare("UPDATE event_application_tasks SET payload=?,state='BLOCKED',outcome='JOB_REVERIFICATION_FAILED',launch_started=0,attempt=1 WHERE task_id='old'").run(JSON.stringify(p));
+ return f;
+}
+test('owner explicitly requeues a never-launched verification failure with same task and preserved history',async()=>{
+ const f=prelaunchFixture();
+ const response=await queueOwnerUrls(f.env,[oldUrl],true);assert.equal(response.status,202);
+ const d=await response.json();assert.equal(d.queued,1);assert.equal(d.results[0].task_id,'old');assert.equal(d.results[0].recovered_prelaunch,true);
+ const row=f.db.prepare("SELECT * FROM event_application_tasks WHERE task_id='old'").get();assert.equal(row.attempt,1);assert.equal(row.state,'QUEUED');assert.equal(row.lease,null);assert.equal(row.launch_started,0);assert.equal(JSON.parse(row.payload).owner_authorized_submit,true);
+ assert.ok(f.db.prepare("SELECT COUNT(*) n FROM event_attempt_history WHERE task_id='old' AND outcome='JOB_REVERIFICATION_FAILED'").get().n);
+ assert.equal((await(await queueOwnerUrls(f.env,[oldUrl],true)).json()).queued,0);
+});
+test('explicit retry cannot revive uncertain, launched, expired-cap, stopped, reserved, or active attempts',async()=>{
+ for(const sql of [
+  "UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN'",
+  "UPDATE event_application_tasks SET launch_started=1",
+  "UPDATE event_application_tasks SET attempt=3",
+  "UPDATE event_application_tasks SET stop_requested=1",
+  "UPDATE event_application_tasks SET lease_until=9999999999",
+  "UPDATE event_continuous_dispatch SET state='blocked'",
+  "INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES('old','old','lever:fixture:00000000-0000-4000-8000-000000000001',1,'expired','hold',1,'UNCERTAIN',1)",
+  "INSERT INTO applications VALUES('"+oldUrl+"','APPLIED')"
+ ]){const f=prelaunchFixture();f.db.exec(sql);const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,0,sql);}
+});
