@@ -1,0 +1,60 @@
+"""Exercise the real production bundle in Chromium, with isolated API fixtures.
+No production passwords, real applications, remote provider calls or job data."""
+import json, subprocess, time, urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+root=Path(__file__).resolve().parents[1]
+server=subprocess.Popen(["python","-m","http.server","4173","--bind","127.0.0.1","--directory",str(root/"dist")],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+# Loopback is intentionally the local workspace. Use a test hostname routed to local Chromium.
+try:
+    for _ in range(30):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:4173/",timeout=1).close();break
+        except OSError:time.sleep(.3)
+    else:raise RuntimeError("fixture server unavailable")
+    state={"enabled":False,"queue":[],"calls":[]}
+    with sync_playwright() as p:
+        browser=p.chromium.launch(args=["--no-sandbox","--host-resolver-rules=MAP careeragent.test 127.0.0.1","--no-proxy-server"])
+        page=browser.new_page()
+        page.on("dialog",lambda d:d.accept())
+        errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+        def route(r):
+            req=r.request;path=req.url.split("/api/",1)[1].split("?")[0]
+            body=req.post_data_json if req.method=="POST" else {}
+            if path=="owner/automation":
+                response={"mode":"validation_only","applications_enabled":False,"validation_enabled":False,"utc_day":"2026-12-06","providers":{"github":True,"railway":True,"apify":False},"runs":[],"tasks":[],"queue_available":True,"credits_measured":False,"automatic_scheduling_enabled":False,"native_portals":{}}
+            elif path=="owner/event":
+                if req.method=="POST":
+                    state["calls"].append(body)
+                    if body["action"]=="set_continuous":
+                        state["enabled"]=body["enabled"];response={"enabled":state["enabled"]}
+                    elif body["action"]=="enqueue_url_batch":
+                        state["queue"]=[{"task_id":str(i),"title":"Fixture vacancy","company":"Fixture","state":"QUEUED","outcome":None,"origin":"manual","target_url":u,"stop_requested":False,"updated_at":1796536800} for i,u in enumerate(body["urls"])]
+                        response={"queued":len(state["queue"]),"results":[{"url":t["target_url"],"state":"QUEUED"} for t in state["queue"]],"dispatch":{"status":"accepted"}}
+                    else:response={"state":"CANCELLED"}
+                else:
+                    response={"available":True,"manual_enabled":True,"owner_url_batch_enabled":True,"continuous":{"enabled":state["enabled"],"operational":False,"health":[]},"tasks":state["queue"],"counts":{"QUEUED":len(state["queue"])},"dispatch":{"schema_ready":True,"continuous_ready":True,"manual_ready":True,"active":None,"used_24h":0,"daily_limit":5},"submission":{"available":False,"enabled":False,"daily_cap":1}}
+            else:response={}
+            r.fulfill(status=200,content_type="application/json",body=json.dumps(response))
+        page.route("**/api/**",route)
+        page.goto("http://careeragent.test:4173/#/recruiters")
+        page.get_by_label("Automation password").fill("fixture-only")
+        page.get_by_role("button",name="Unlock automation").click()
+        expect(page.get_by_role("heading",name="Autonomous CareerAgent")).to_be_visible()
+        page.get_by_role("button",name="Start cloud automation").click()
+        expect(page.get_by_role("button",name="Stop cloud automation")).to_be_enabled()
+        page.get_by_role("button",name="Stop cloud automation").click()
+        expect(page.get_by_role("button",name="Start cloud automation")).to_be_enabled()
+        page.get_by_label("Exact application URL").fill("https://jobs.example.org/one\nhttps://jobs.example.org/two")
+        page.get_by_role("button",name="Queue URLs (fill only)").click()
+        expect(page.get_by_label("Batch results")).to_be_visible()
+        expect(page.get_by_label("Batch results").get_by_text("QUEUED",exact=True)).to_have_count(2)
+        page.get_by_label("Filter application history").select_option("SUBMITTED")
+        expect(page.get_by_text("No matching recent tasks.")).to_be_visible()
+        assert [b["action"] for b in state["calls"]]==["set_continuous","set_continuous","enqueue_url_batch"],state["calls"]
+        assert not errors,errors
+        page.screenshot(path="automation-fixture.png",full_page=True)
+        browser.close()
+    print("AUTOMATION_BROWSER_FIXTURE_PASS")
+finally:
+    server.terminate();server.wait(timeout=5)

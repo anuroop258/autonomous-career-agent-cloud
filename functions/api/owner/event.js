@@ -1,6 +1,6 @@
 import {handle} from "../../_lib/event_delivery_preview.js";
 import {queueOwnerUrls,batchEnabled} from "../../_lib/owner_url_batch.js";
-import {wake} from "../../_lib/continuous_dispatch.js";
+import {wake,configured as dispatchConfigured,activeDispatchSql} from "../../_lib/continuous_dispatch.js";
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const exact=(a,b)=>{if(!a)return false;let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0;};
 function authorize(request,env){
@@ -27,7 +27,17 @@ export async function onRequestGet({request,env}){
    const p=JSON.parse(t.payload);
    return {task_id:t.task_id,title:p.title,company:p.company,target_url:p.target_url,profile_platform:p.profile_platform,state:t.outcome==='SUBMITTED'&&t.state==='BLOCKED'?'SUBMITTED':t.state,live_human_pause:t.state==='CLAIMED'&&String(t.outcome||'').startsWith('HUMAN_PAUSE:')&&t.lease_until>Math.floor(Date.now()/1000)&&!t.stop_requested,origin:t.origin,outcome:t.outcome,stop_requested:Boolean(t.stop_requested),updated_at:t.updated_at,quarantine_available:t.state==='UNKNOWN_OUTCOME'&&['UNKNOWN','LEASE_EXPIRED'].includes(t.outcome)&&t.launch_started===1&&Number.isInteger(t.lease_until)&&t.lease_until<=Math.floor(Date.now()/1000)&&/^https:\/\/jobs\.ashbyhq\.com\//.test(p.target_url)};
   });
-  return reply({available:true,continuous:data.continuous,tasks,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
+  // Aggregate the complete ledger, not just the latest 100 task cards. Do not expose private packet contents.
+  const groups=await env.DB.prepare("SELECT CASE WHEN state='BLOCKED' AND outcome='SUBMITTED' THEN 'SUBMITTED' ELSE state END AS state, COUNT(*) AS n FROM event_application_tasks GROUP BY 1").all();
+  const counts=Object.fromEntries((groups.results||[]).filter(x=>typeof x.state==="string"&&Number.isInteger(x.n)&&x.n>=0).map(x=>[x.state,x.n]));
+  let dispatch={schema_ready:false,continuous_ready:false,manual_ready:false,active:null,used_24h:null,daily_limit:null};
+  try{
+   const active=await env.DB.prepare(activeDispatchSql).first();
+   const used=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_continuous_dispatch WHERE created_at>?").bind(Math.floor(Date.now()/1000)-86400).first();
+   const cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||"1");
+   dispatch={schema_ready:true,continuous_ready:dispatchConfigured(env),manual_ready:dispatchConfigured(env,"manual"),active:active?{state:active.state}:null,used_24h:Number.isInteger(used?.n)?used.n:null,daily_limit:Number.isInteger(cap)&&cap>=1&&cap<=5?cap:null};
+  }catch{}
+  return reply({available:true,continuous:data.continuous,tasks,counts,dispatch,manual_enabled:env.EVENT_ALLOW_OWNER_MANUAL_PREVIEW==="1",owner_url_batch_enabled:batchEnabled(env),submission:policy?{enabled:policy.enabled===1,daily_cap:policy.daily_cap,available:env.EVENT_AUTO_SUBMIT_ENABLED==='1'}:null});
  }catch{return reply({available:false,reason:"Event schema is not ready; apply reviewed migrations after backup.",continuous:null,tasks:[],manual_enabled:false});}
 }
 export async function onRequestPost({request,env}){

@@ -29,3 +29,12 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m py_compile webapp/backend/main.py
+      - run: python -m pip install playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/automation_browser.py
+        working-directory: webapp/frontend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: automation-browser-fixture
+          path: webapp/frontend/automation-fixture.png
+          retention-days: 7
