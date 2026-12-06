@@ -99,3 +99,29 @@ test("retained-browser heartbeat is scoped to existing challenged tasks and expi
  assert.equal((await call(data)).status,409);
  assert.deepEqual(await readRetainedHealth(db),{});
 });
+
+test("assistance draft is encrypted, owner-only, bound to challenged attempt and unavailable after expiry",async()=>{
+ const {onRequestPost}=await import("../functions/api/owner/assistance-draft.js");
+ const f=fixture();f.env.RAILWAY_RUNNER_API_KEY="r".repeat(40);
+ const id="12345678-1234-1234-1234-123456789abc",lease="abcdef12-1234-1234-1234-123456789abc";
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,"job","{}","hash","ACTION_REQUIRED",1,1,"continuous","CAPTCHA_REQUIRED",1,lease);
+ const fields=[{label:"Full name",kind:"text",value:"Synthetic Candidate"},{label:"Experience",kind:"number",value:"0"}];
+ const save={action:"save",task_id:id,lease,reason:"CAPTCHA_REQUIRED",fields},read={action:"read",task_id:id};
+ const call=(body,headers={})=>onRequestPost({env:f.env,request:new Request("https://example.test/api/owner/assistance-draft",{method:"POST",headers,body:JSON.stringify(body)})});
+ const runner={Authorization:"Bearer "+f.env.RAILWAY_RUNNER_API_KEY},auth={"X-Automation-Password":owner,Origin:"https://example.test"};
+ assert.equal((await call(save)).status,401);
+ assert.equal((await call(save,auth)).status,403);
+ assert.equal((await call({...save,fields:[{label:"Password",kind:"text",value:"forbidden"}]},runner)).status,400);
+ assert.equal((await call({...save,lease:id},runner)).status,409);
+ assert.equal((await call(save,runner)).status,200);
+ const stored=f.db.prepare("SELECT * FROM assistance_drafts").get();assert.ok(!JSON.stringify(stored).includes("Synthetic Candidate"));
+ assert.equal((await call(read,runner)).status,403);
+ assert.equal((await call(read,{"X-Automation-Password":owner,Origin:"https://evil.test"})).status,401);
+ const result=await (await call(read,auth)).json();assert.deepEqual(result.fields,fields);assert.equal(result.available,true);
+ assert.ok(!JSON.stringify(await(await f.call()).json()).includes("Synthetic Candidate"));
+ f.db.prepare("UPDATE assistance_drafts SET expires_at=0").run();assert.deepEqual(await(await call(read,auth)).json(),{available:false});
+ assert.equal((await call(save,runner)).status,200);
+ f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
+ assert.deepEqual(await(await call(read,auth)).json(),{available:false});
+ assert.equal((await call(save,runner)).status,409);
+});
