@@ -200,3 +200,18 @@ test('review continuation refuses lost or changed tabs and prior intents',async(
   assert.equal((await f.call(f.body)).status,409,kind);assert.notEqual(f.db.prepare('SELECT state FROM event_application_tasks').get().state,'QUEUED');
  }}finally{global.fetch=original}
 });
+
+
+test("dashboard counts retained reviews and distinguishes current saved drafts and confirmed submissions",async()=>{
+ const f=fixture();
+ const now=Math.floor(Date.now()/1000);
+ const ids=["review","challenge","submitted","uncertain"];
+ for(const [i,state,outcome] of [[0,"ACTION_REQUIRED","ATS_REVIEW_READY"],[1,"ACTION_REQUIRED","CAPTCHA_REQUIRED"],[2,"BLOCKED","SUBMITTED"],[3,"UNKNOWN_OUTCOME","SUBMISSION_UNCERTAIN"]]){
+  f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(ids[i],"job"+i,JSON.stringify({title:"Fixture",company:"Fixture",target_url:"https://jobs.example.com/"+i}),"hash",state,now,now,"continuous",outcome,1,"lease"+i);
+ }
+ f.db.exec("CREATE TABLE assistance_drafts(task_id TEXT PRIMARY KEY,lease TEXT NOT NULL,saved_at INTEGER,expires_at INTEGER,nonce TEXT,ciphertext TEXT)");
+ for(const [id,lease,expiry] of [["review","lease0",now+3600],["challenge","old-lease",now+3600],["submitted","lease2",now+3600],["uncertain","lease3",now+3600]])f.db.prepare("INSERT INTO assistance_drafts VALUES(?,?,?,?,?,?)").run(id,lease,now,expiry,"private-nonce","private-ciphertext");
+ const d=await(await f.call()).json();assert.equal(d.available,true);assert.equal(d.counts.DRY_RUN_READY,1);assert.equal(d.counts.ACTION_REQUIRED,1);assert.equal(d.counts.SUBMITTED,1);assert.equal(d.counts.UNKNOWN_OUTCOME,1);
+ const byId=Object.fromEntries(d.tasks.map(t=>[t.task_id,t]));assert.equal(byId.review.draft_available,true);assert.equal(byId.challenge.draft_available,false);assert.equal(byId.submitted.draft_available,false);assert.equal(byId.submitted.state,"SUBMITTED");assert.equal(byId.uncertain.draft_available,false);assert.ok(!JSON.stringify(d).includes("private-ciphertext"));
+ f.db.prepare("UPDATE assistance_drafts SET expires_at=? WHERE task_id='review'").run(now-1);assert.equal((await(await f.call()).json()).tasks.find(t=>t.task_id==="review").draft_available,false);
+});
