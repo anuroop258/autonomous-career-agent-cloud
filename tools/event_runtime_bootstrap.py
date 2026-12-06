@@ -189,6 +189,15 @@ def visible_result(workspace_id,status,required=False):
   print('VISIBLE_WORKFLOW_RESULT_UNAVAILABLE')
   if required:raise
 
+def git_blob_sha(data):
+ import hashlib
+ return hashlib.sha1(b'blob '+str(len(data)).encode('ascii')+b'\0'+data).hexdigest()
+
+def state_matches_metadata(meta,original):
+ # GitHub Contents API omits inline content for files over 1 MB.
+ # Verify the Git blob SHA and byte length; PUT retains the same SHA CAS.
+ return isinstance(meta,dict) and meta.get('type')=='file' and meta.get('size')==len(original) and meta.get('sha')==git_blob_sha(original)
+
 def preserve_state_conflict(repo,token,result,updated):
  import re
  task=result.get('task_id')
@@ -198,7 +207,7 @@ def preserve_state_conflict(repo,token,result,updated):
  code,_=api(url,'PUT',{'message':'Preserve encrypted fill-only state for manual conflict reconciliation','branch':'main','content':encoded},token=token)
  if code not in (200,201):
   code,existing=api(url+'?ref=main',token=token)
-  if code!=200 or base64.b64decode(existing.get('content',''))!=updated.encode('ascii'):
+  if code!=200 or not state_matches_metadata(existing,updated.encode('ascii')):
    raise RuntimeError('Encrypted conflict evidence persistence unconfirmed; do not rerun task')
  print('NEWER_STATE_PRESERVED_CONFLICT_COPY',code)
 
@@ -265,7 +274,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   repo='https://api.github.com/repos/anuroop258/autonomous-career-agent-private-data'
   code,meta=api(repo+'/contents/career-agent-private.enc?ref=main',token=token)
   if code!=200:raise RuntimeError('Cannot reconcile current encrypted state')
-  if base64.b64decode(meta['content'])!=original:
+  if not state_matches_metadata(meta,original):
    preserve_state_conflict(repo,token,result,updated)
    if workspace_id and result.get('applications_submitted')==0 and result.get('status')!='UNKNOWN_OUTCOME':
     visible_result(workspace_id,'state_conflict',required=True);return 0
