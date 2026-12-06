@@ -1,7 +1,7 @@
 name: Read-only production release readiness
 on:
   push:
-    branches: ['integration/complete-original-engine']
+    branches: ['fix/production-autonomy-release']
     paths: ['.github/workflows/production-readiness.yml']
 permissions:
   contents: read
@@ -47,6 +47,8 @@ jobs:
           code, value = read('/api/health')
           print(json.dumps({'check':'dashboard_health','http':code,
               'schema_ready':value.get('schema_ready') is True}))
+          code, value = read('/api/worker/migration-autonomy', auth)
+          print(json.dumps({'check':'migration_autonomy','http':code,'state':value.get('state'),'verified':value.get('verified'),'flags_paused':value.get('flags_paused'),'idle':value.get('idle')}))
           code, value = read('/api/worker/migration-021', auth)
           print(json.dumps({'check':'migration_021','http':code,
               'verified':value.get('verified') is True,
@@ -60,6 +62,7 @@ jobs:
           code, value = read('/api/worker/event-runtime?audit=1', auth)
           groups = value.get('counts')
           groups = groups if isinstance(groups, list) else []
+          print(json.dumps({'check':'event_state_counts','counts':{x['state']:x['n'] for x in groups if isinstance(x,dict) and x.get('state') in ('QUEUED','CLAIMED','DRY_RUN_READY','ACTION_REQUIRED','BLOCKED','UNKNOWN_OUTCOME','CANCELLED') and type(x.get('n')) is int}}))
           states = {x.get('state') for x in groups if isinstance(x, dict) and isinstance(x.get('n'), int) and x['n'] > 0 and isinstance(x.get('state'), str)}
           budget = value.get('apify_budget')
           budget = budget if isinstance(budget, dict) else {}
@@ -75,5 +78,8 @@ jobs:
               'apify_can_reserve_one_run':budget.get('can_reserve_one_run') is True,
               'apify_latest_status':latest.get('status') if latest.get('status') in allowed else None,
               'apify_pinned_build_configured':value.get('apify_build_configured') is True}))
+          code, value = read('/api/worker/visible-dispatch-diagnostic', auth)
+          visible = value.get('dispatch_counts') or []
+          print(json.dumps({'check':'visible_dispatch','http':code,'counts':{x['status']:x['n'] for x in visible if isinstance(x,dict) and x.get('status') in ('dispatching','accepted','executing','completed','diagnostic_reserved','diagnostic_accepted','diagnostic_rejected','action_required','review_ready','workflow_failed','no_eligible_vacancy','persistence_incomplete') and type(x.get('n')) is int}}))
           print('Read-only checks finished; no jobs launched, no writes, no deploy.')
           PY
