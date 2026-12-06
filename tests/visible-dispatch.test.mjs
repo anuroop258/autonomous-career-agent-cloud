@@ -72,3 +72,14 @@ test('old runner response is not represented as an exact URL launch',async t=>{
  t.mock.method(globalThis,'fetch',async()=>Response.json({url:workspaceRunner+'/workspace/#'+'a'.repeat(50),mode:'manual_only',expires_in:60}));
  assert.equal((await openWorkspace({request:exactWorkspaceRequest(exactVacancy),env:exactWorkspaceEnv()})).status,503);
 });
+
+test('named isolated login remains usable during ATS automation and cannot request a vacancy',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async(url,opts)=>{calls++;assert.equal(url,workspaceRunner+'/workspace/ticket');assert.deepEqual(JSON.parse(opts.body),{portal:'naukri',login_only:true});return Response.json({url:workspaceRunner+'/workspace/#'+'a'.repeat(50),mode:'login_only',expires_in:60})});
+ const call=(body,env)=>openWorkspace({env,request:new Request(workspaceOrigin+'/api/owner/browser-workspace',{method:'POST',headers:{Origin:workspaceOrigin,'X-Automation-Password':'fixture-password'},body:JSON.stringify(body)})});
+ const login={portal:'naukri',login_only:true};
+ assert.equal((await call(login,workspaceEnv({enabled:1,event:1}))).status,200);
+ for(const invalid of [{portal:'blank',login_only:true},{...login,job_url:exactVacancy},{...login,login_only:false}])assert.equal((await call(invalid,workspaceEnv({enabled:1}))).status,400);
+ assert.equal((await call(login,workspaceEnv({native:'1'}))).status,409);
+ assert.equal((await call(login,workspaceEnv({legacy:1}))).status,409);
+ assert.equal(calls,1);
+});
