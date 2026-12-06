@@ -1,0 +1,63 @@
+name: Verified lmodern prefill reconciliation
+on:
+  pull_request:
+    paths: ['functions/api/worker/reconcile-lmodern-failure.js','tests/reconcile-lmodern-failure.test.mjs','.github/workflows/reconcile-lmodern-failure.yml']
+  push:
+    branches: [main]
+    paths: ['functions/api/worker/reconcile-lmodern-failure.js','.github/workflows/reconcile-lmodern-failure.yml']
+permissions:
+  contents: read
+concurrency:
+  group: career-agent-lmodern-reconciliation
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-default-type=module --test tests/reconcile-lmodern-failure.test.mjs
+  production:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Retire only the reviewed prefill-failure reservation
+        env:
+          KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/reconcile-lmodern-failure'
+          rev='verified-lmodern-prefill-20261206-v1'
+          def call(body=None):
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'X-API-Key':os.environ['KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-Reviewed-Recovery'})
+              try:
+                  with opener.open(req,timeout=35) as r:return r.status,json.loads(r.read(4096))
+              except urllib.error.HTTPError as e:
+                  try:return e.code,json.loads(e.read(4096))
+                  except Exception:return e.code,{}
+          for _ in range(15):
+              status,d=call()
+              if status==200 and d.get('revision')==rev:
+                  if d.get('repaired') is True:print('REVIEWED_PREFILL_DISPATCH_RETIRED');break
+                  if d.get('ledger_ready') is not True:raise SystemExit('Exact reviewed ledger guard failed; no writes')
+                  status,d=call({'revision':rev,'confirm':'VERIFIED_PRE_FILL_ABORT'})
+                  if status==200 and d.get('repaired') is True:print('REVIEWED_PREFILL_DISPATCH_RETIRED');break
+                  raise SystemExit('Exact repair not confirmed: '+str(status)+' '+str(d.get('detail','')))
+              if status in (401,403):raise SystemExit('Authorization denied')
+              time.sleep(12)
+          else:raise SystemExit('Deployment not confirmed; no replay')
+          req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?dispatch_audit=1',headers={'X-API-Key':os.environ['KEY']})
+          with opener.open(req,timeout=35) as r:d=json.loads(r.read(200000))
+          assert d['mode']=='read_only_dispatch_audit' and d['applications_enabled'] is False
+          print('AFTER_REPAIR',json.dumps(d['diagnostic'],sort_keys=True))
+          PY
