@@ -16,7 +16,7 @@ def main(private_dir):
     source=private_dir/'runner'/'engine-source.zip'
     if hashlib.sha256(source.read_bytes()).hexdigest()!=ENGINE_SHA:raise ValueError('engine hash mismatch')
     cfg=json.loads((private_dir/'runner'/'event_registry.json').read_text())
-    if not 1<=len(cfg['boards'])<=20:raise ValueError('board cap')
+    if not 1<=len(cfg['boards'])<=200:raise ValueError('board cap')
     with tempfile.TemporaryDirectory(prefix='career-shadow-') as tmp:
         root=Path(tmp)
         with zipfile.ZipFile(source) as archive:

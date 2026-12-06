@@ -21,6 +21,15 @@ def apply_engine_patch(private_dir,root):
   raise ValueError('invalid engine compatibility patch')
  import subprocess
  subprocess.run(['patch','--batch','--fuzz=0','--directory',str(root),'-p1','-i',str(patch.resolve())],check=True,capture_output=True,timeout=15)
+ # The external integration patch targets the reviewed engine after both
+ # existing patches. Apply exactly that chain when the new patch is supplied;
+ # absence preserves compatibility with the previous private checkpoint.
+ external=private_dir/'runner'/'engine-external.patch'
+ if external.exists():
+  for extra in (private_dir/'runner'/'authorized-submission.patch',external):
+   if extra.is_symlink() or not extra.is_file() or extra.stat().st_size>131072:
+    raise ValueError('invalid incremental engine patch')
+   subprocess.run(['patch','--batch','--fuzz=0','--directory',str(root),'-p1','-i',str(extra.resolve())],check=True,capture_output=True,timeout=15)
  return True
 
 def posting_identity(url,identity):
