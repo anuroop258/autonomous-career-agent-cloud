@@ -1,3 +1,4 @@
+import {reconcileCompletedDispatch} from '../../_lib/completed_dispatch.js';
 import {handle} from "../../_lib/event_delivery_preview.js";
 import {readRetainedHealth} from "./retained-browser-status.js";
 import {providerIdentity} from "../../_lib/submission_contract.js";
@@ -20,6 +21,7 @@ export async function onRequestGet({request,env}){
  const denied=authorize(request,env);if(denied)return denied;
  if(!configured(env))return reply({available:false,reason:"Event worker and D1 queue are not enabled.",continuous:null,tasks:[],manual_enabled:false});
  try{
+  await reconcileCompletedDispatch(env);
   const r=await gateway(request,env);
   if(!r.ok)return reply({available:false,reason:"Event queue unavailable",continuous:null,tasks:[],manual_enabled:false});
   const data=await r.json();

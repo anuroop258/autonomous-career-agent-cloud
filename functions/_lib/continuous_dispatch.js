@@ -1,3 +1,4 @@
+import {reconcileCompletedDispatch} from './completed_dispatch.js';
 // Shared D1 outbox. Owner URL batches and discovered vacancies use the same single execution lane.
 import {batchEnabled} from './owner_url_batch.js';
 const response=(d,status=200)=>Response.json(d,{status,headers:{'Cache-Control':'no-store, private'}});
@@ -78,6 +79,7 @@ export async function dispatchDiagnostics(env,t=now()){
 
 export async function wake(env,fetcher=fetch){
  if(!configured(env)&&!configured(env,'manual'))return response({status:'disabled'},503);
+ await reconcileCompletedDispatch(env,fetcher);
  const db=env.DB,t=now(),id=crypto.randomUUID(),cap=Number(env.CONTINUOUS_DAILY_RUN_CAP||'1');
  let scope='manual';
  let row=configured(env,'manual')?await db.prepare(manualReserveSql).bind(id,t,t,t,t-86400,cap).first():null;
