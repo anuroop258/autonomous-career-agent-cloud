@@ -67,28 +67,15 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  const current=event?.tasks.find(t=>t.state==="CLAIMED");
  const history=(event?.tasks||[]).filter(t=>filter==="all"||filter==="attention"&&["ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED"].includes(t.state)||filter===t.state);
  const status=!event?.available?"Not connected":dispatch?.active?.state==="blocked"?"Reconciliation required":current?"Running":c?.enabled?dispatch?.continuous_ready?"Waiting for next eligible job":"Start requested — dispatch disabled":dispatch?.active?"Dispatch in progress":"Stopped";
+ const urlQueueReady=event?.available===true&&event.owner_url_batch_enabled===true&&dispatch?.manual_ready===true;
  async function launchExactUrl(){
   if(opening.current||busy||!url.trim())return;
-  if(event?.owner_url_batch_enabled){
-   const urls=url.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
-   if(urls.length>20){setErr("A batch supports at most 20 URLs.");return;}
-   if(!window.confirm("Queue these exact vacancies for cloud filling? Final submission remains disabled."))return;
-   opening.current=true;setBusy(true);setErr("");setMessage("");
-   try{const result=await jsonReq<{queued:number;results?:BatchResult[];dispatch?:{status:string}}>("/api/owner/event",headers,{action:"enqueue_url_batch",urls,confirm_fill_only:true});setBatchResults(result.results||[]);setMessage(`${result.queued} URL(s) queued · dispatch: ${result.dispatch?.status||"not started"}.`);await load(true);}catch(e){setErr(e instanceof Error?e.message:String(e));}finally{opening.current=false;setBusy(false);}return;
-  }
-  const target=url.trim();
-  if(!window.confirm("Verify and fill this exact vacancy in a private cloud browser? Final submission remains manual."))return;
+  if(!urlQueueReady){setErr("Cloud URL queue unavailable. No browser opened and no application started.");return;}
+  const urls=url.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+  if(urls.length>20){setErr("A batch supports at most 20 URLs.");return;}
+  if(!window.confirm("Queue these exact vacancies for cloud filling? Final submission remains disabled."))return;
   opening.current=true;setBusy(true);setErr("");setMessage("");
-  const tab=window.open("about:blank","_blank");
-  if(tab)tab.opener=null;
-  try{
-   const result=await jsonReq<{url:string;expires_in:number;mode:string}>("/api/owner/browser-workspace",headers,{portal:"blank",job_url:target});
-   const u=new URL(result.url);
-   if(result.mode!=="exact_fill_only"||u.origin!=="https://autonomous-career-agent-private-data-production.up.railway.app"||u.pathname!=="/workspace/"||u.search||u.username||u.password||!/^#[A-Za-z0-9_-]{40,100}$/.test(u.hash))throw Error("Invalid private browser ticket; no application confirmed");
-   setMessage("Private browser authorized. The browser will verify and fill the exact URL automatically when connected. Keep that tab open to see the outcome.");
-   if(tab)tab.location.replace(u.href);else window.location.assign(u.href);
-  }catch(e){tab?.close();setErr(e instanceof Error?e.message:String(e));}
-  finally{opening.current=false;setBusy(false);}
+  try{const result=await jsonReq<{queued:number;results?:BatchResult[];dispatch?:{status:string}}>("/api/owner/event",headers,{action:"enqueue_url_batch",urls,confirm_fill_only:true});setBatchResults(result.results||[]);setMessage(`${result.queued} URL(s) queued · dispatch: ${result.dispatch?.status||"not started"}.`);await load(true);}catch(e){setErr(e instanceof Error?e.message:String(e));}finally{opening.current=false;setBusy(false);}
  }
  const actionRequired=event?.tasks.filter(t=>["ACTION_REQUIRED","UNKNOWN_OUTCOME"].includes(t.state)||t.live_human_pause)||[];
  return <div className="automation-ops">
@@ -97,7 +84,7 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  <section className="ops-overview reference-panel">
  <div className="ops-title"><div><span className="ops-eyebrow">CLOUD OPERATIONS</span><h2>Autonomous CareerAgent</h2><p>Discover, match, prepare and fill eligible vacancies.</p></div><StatusBadge status={status}/></div>
  <div className="ops-metrics">{[["Queued",n("QUEUED")],["Running",n("CLAIMED")],["Review ready",n("DRY_RUN_READY")],["Submitted",n("SUBMITTED")],["Needs attention",n("ACTION_REQUIRED","UNKNOWN_OUTCOME","BLOCKED")]].map(([label,value])=><div className="ops-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
- <div className="ops-current"><div><span className="ops-eyebrow">CURRENT JOB</span><strong>{current?`${current.title} · ${current.company}`:dispatch?.active?"Dispatch "+dispatch.active.state:"No active application"}</strong><p>{current?(current.outcome||"Worker has claimed the job; detailed form steps are not reported yet."):"Counts are from the execution ledger, not estimated progress."}</p></div><button className="my-btn" type="button" disabled={busy||!current} onClick={()=>void watchBrowser()}>Watch live Chrome</button></div>
+ <div className="ops-current"><div><span className="ops-eyebrow">CURRENT JOB</span><strong>{current?`${current.title} · ${current.company}`:dispatch?.active?"Dispatch "+dispatch.active.state:"No active application"}</strong><p>{current?(current.outcome||"Worker has claimed the job; detailed form steps are not reported yet."):"Counts are from the execution ledger, not estimated progress."}</p></div><button className="my-btn" type="button" disabled={busy||!current} onClick={()=>void watchBrowser()}>Open current running tab</button></div>
  <div className="ops-readiness"><span>Discovery: {c?.health?.find(h=>h.service==="discovery")?.fresh?"Heartbeat received":"No fresh heartbeat"}</span><span>Dispatch: {dispatch?.continuous_ready?"Configured":"Disabled / unavailable"}</span><span>24-hour runs: {dispatch?.used_24h??"—"} / {dispatch?.daily_limit??"—"}</span><span>Updated: {updated?new Date(updated).toLocaleTimeString():"—"}</span></div>
  <div className="ops-links"><Link to="/resume-match">Upload resume</Link><Link to="/resume-tailoring">Tailor resume</Link><Link to="/applications">Applications</Link></div>
  </section>
@@ -116,11 +103,12 @@ export default function OperationalControls({password,tasks,native,refresh}:{pas
  {c?.health?.map(h=><p key={h.service}>{h.service}: {h.state}{h.fresh?"":" (stale)"} — {h.detail}</p>)}
  </section>
  <section className="reference-panel ops-section">
- <div className="ops-title"><h2>Apply by URL</h2><StatusBadge status={dispatch?.manual_ready?"Queue configured":"Single URL preview"}/></div><p>{event?.owner_url_batch_enabled?"Paste public HTTPS employer or ATS vacancies, one per line. Jobs enter the existing cloud queue in order. The browser viewer is optional. Final submission remains disabled.":"Legacy exact-URL fill preview: approved employer boards only. The broader URL queue is not enabled yet."}</p>
+ <div className="ops-title"><h2>Apply by URL</h2><StatusBadge status={urlQueueReady?"Queue configured":"Cloud queue unavailable"}/></div>
+ <p>Paste public HTTPS employer or ATS vacancies, one per line. Jobs enter the existing cloud queue in order. The browser viewer opens only on request. Final submission remains disabled for these URL fills.</p>
+ {!urlQueueReady&&<p className="ops-warning" role="status">Cloud URL dispatch is unavailable. URLs can be entered, but starting is disabled until the cloud queue is configured. No interactive browser will be launched as a fallback.</p>}
  <form onSubmit={e=>{e.preventDefault();void launchExactUrl();}}>
- <label>Exact application URL{event?.owner_url_batch_enabled?<textarea required rows={5} value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://employer.com/careers/job/123" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>:<input required type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://jobs.ashbyhq.com/…" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/>}</label>
- <button className="my-btn dark" disabled={busy||!url.trim()||(!event?.owner_url_batch_enabled&&c?.enabled===true)}>{busy?"Requesting…":event?.owner_url_batch_enabled?"Queue URLs (fill only)":"Apply by URL (fill only)"}</button>
- {!event?.owner_url_batch_enabled&&c?.enabled===true&&<p>Stop continuous automation before opening an independent exact-URL session.</p>}
+ <label>Exact application URL<textarea required rows={5} value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://employer.com/careers/job/123" style={{display:"block",width:"100%",padding:8,marginBottom:8}}/></label>
+ <button className="my-btn dark" disabled={busy||!url.trim()||!urlQueueReady}>{busy?"Requesting…":"Queue URLs (fill only)"}</button>
  <p>Previously attempted and uncertain vacancies are protected against duplicate execution. Native portal links use their separate portal controls.</p>
  </form>{batchResults.length>0&&<div className="ops-batch" aria-label="Batch results">{batchResults.map((r,i)=><div key={`${i}:${r.url}`}><span className="ops-url">{r.url}</span><StatusBadge status={r.state}/>{r.outcome&&<small>{r.outcome}</small>}</div>)}</div>}</section>
  <section className="reference-panel" style={{marginBottom:16}}>
