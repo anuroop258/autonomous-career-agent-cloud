@@ -20,6 +20,7 @@ from qa_engine import AnswerEngine
 from storage import db, seen, app, qa, canonical_job_key
 from jd_matcher import JDMatcher
 from src.application.common.company_website_agent import CompanyWebsiteAgent
+from src.application.common.headless_lifecycle import enabled as headless_cleanup, run_owned_job, HeadlessReviewRequired
 
 BASE = "https://in.indeed.com"
 
@@ -237,6 +238,9 @@ class IndeedAgent:
 
     async def pause_for_human_verification(self, page, scope="job"):
         """Pause until the operator clears verification and presses Enter/Continue in the dashboard."""
+        if headless_cleanup():
+            print('HEADLESS_REVIEW_REQUIRED: human verification requires a visible manual session', flush=True)
+            return False
         self._mark_human_verification_waiting(scope)
         print(f"  HUMAN VERIFICATION DETECTED on {scope} tab.")
         print("  ACTION REQUIRED: Complete Indeed's human verification manually in Chrome.")
@@ -3854,6 +3858,8 @@ class IndeedAgent:
             if await self.detect_blocker(page):
                 if not await self.pause_for_human_verification(page, "search"):
                     print("  SEARCH VERIFICATION NOT CLEARED — ending this search safely.")
+                    if headless_cleanup():
+                        raise HeadlessReviewRequired('search_human_verification')
                     break
                 await self.wait_stable(page)
             next_url = await self._next_search_page_url(page, current_url, page_number)
@@ -3879,6 +3885,8 @@ class IndeedAgent:
                 break
 
             for url in urls:
+                if headless_cleanup() and self.direct_applications >= self.target_direct_applications:
+                    return
                 if len(self.seen_job_keys) >= self.max_total_candidates:
                     break
                 key = canonical_job_key(url)
@@ -3888,7 +3896,12 @@ class IndeedAgent:
                 self.seen_urls.add(url)
                 print(f"\nJOB CANDIDATE: {url}")
                 try:
-                    await self.process_job(context, url)
+                    if headless_cleanup():
+                        await run_owned_job(self, context, url, 'indeed')
+                    else:
+                        await self.process_job(context, url)
+                except HeadlessReviewRequired:
+                    raise
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
