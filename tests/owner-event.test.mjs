@@ -125,3 +125,24 @@ test("assistance draft is encrypted, owner-only, bound to challenged attempt and
  assert.deepEqual(await(await call(read,auth)).json(),{available:false});
  assert.equal((await call(save,runner)).status,409);
 });
+
+
+test("review-ready applications can store and read the exact attempt draft without exposing it publicly",async()=>{
+ const {onRequestPost}=await import("../functions/api/owner/assistance-draft.js");
+ const f=fixture();f.env.RAILWAY_RUNNER_API_KEY="r".repeat(40);
+ const id="12345678-1234-1234-1234-123456789abc",lease="abcdef12-1234-1234-1234-123456789abc";
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,"job","{}","hash","ACTION_REQUIRED",1,1,"manual","ATS_REVIEW_READY",1,lease);
+ const fields=[{label:"Why this role?",kind:"textarea",value:"Synthetic response"}];
+ const save={action:"save",task_id:id,lease,reason:"ATS_REVIEW_READY",fields},read={action:"read",task_id:id};
+ const call=(body,headers)=>onRequestPost({env:f.env,request:new Request("https://example.test/api/owner/assistance-draft",{method:"POST",headers,body:JSON.stringify(body)})});
+ const runner={Authorization:"Bearer "+f.env.RAILWAY_RUNNER_API_KEY},auth={"X-Automation-Password":owner,Origin:"https://example.test"};
+ assert.equal((await call(save,runner)).status,200);
+ assert.equal((await call(read,runner)).status,403);
+ assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
+ assert.ok(!JSON.stringify(f.db.prepare("SELECT * FROM assistance_drafts").get()).includes("Synthetic response"));
+ f.db.prepare("UPDATE event_application_tasks SET state='DRY_RUN_READY',outcome='READY_TO_SUBMIT' WHERE task_id=?").run(id);
+ assert.equal((await call({...save,reason:"READY_TO_SUBMIT"},runner)).status,200);
+ assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
+ f.db.prepare("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
+ assert.deepEqual(await(await call(read,auth)).json(),{available:false});
+});
