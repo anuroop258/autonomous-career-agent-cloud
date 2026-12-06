@@ -30,14 +30,14 @@ try:
             elif path=="owner/event":
                 if req.method=="POST":
                     state["calls"].append(body)
-                    if body["action"]=="set_continuous":
-                        state["enabled"]=body["enabled"];response={"enabled":state["enabled"]}
+                    if body["action"] in ("start_master","stop_master"):
+                        state["enabled"]=body["action"]=="start_master";response={"enabled":state["enabled"],"submission_enabled":state["enabled"]}
                     elif body["action"]=="enqueue_url_batch":
                         state["queue"]=[{"task_id":str(i),"title":"Fixture vacancy","company":"Fixture","state":"QUEUED","outcome":None,"origin":"manual","target_url":u,"stop_requested":False,"updated_at":1796536800} for i,u in enumerate(body["urls"])]
                         response={"queued":len(state["queue"]),"results":[{"url":t["target_url"],"state":"QUEUED"} for t in state["queue"]],"dispatch":{"status":"accepted"}}
                     else:response={"state":"CANCELLED"}
                 else:
-                    response={"available":True,"manual_enabled":True,"owner_url_batch_enabled":state["batch_enabled"],"continuous":{"enabled":state["enabled"],"operational":False,"health":[]},"tasks":state["queue"],"counts":{"QUEUED":len(state["queue"])},"dispatch":{"schema_ready":True,"continuous_ready":True,"manual_ready":state["manual_ready"],"active":None,"used_24h":0,"daily_limit":5},"submission":{"available":False,"enabled":False,"daily_cap":1}}
+                    response={"available":True,"manual_enabled":True,"owner_url_batch_enabled":state["batch_enabled"],"continuous":{"enabled":state["enabled"],"operational":False,"health":[]},"tasks":state["queue"],"counts":{"QUEUED":len(state["queue"])},"dispatch":{"schema_ready":True,"continuous_ready":True,"manual_ready":state["manual_ready"],"active":None,"used_24h":0,"daily_limit":5},"submission":{"available":True,"enabled":state["enabled"],"daily_cap":5}}
             else:response={}
             r.fulfill(status=200,content_type="application/json",body=json.dumps(response))
         page.route("**/api/**",route)
@@ -61,6 +61,7 @@ try:
         state["paths"].clear() # explicit portal popups above are permitted; queue must open none
         page.get_by_role("button",name="Start cloud automation").click()
         expect(page.get_by_role("button",name="Stop cloud automation")).to_be_enabled()
+        assert state["calls"][0]=={"action":"start_master","confirm_submit":True,"daily_cap":5}
         page.get_by_role("button",name="Stop cloud automation").click()
         expect(page.get_by_role("button",name="Start cloud automation")).to_be_enabled()
         page.get_by_label("Exact application URL").fill("https://jobs.example.org/one\nhttps://jobs.example.org/two")
@@ -81,7 +82,7 @@ try:
         expect(page.get_by_label("Batch results").get_by_text("QUEUED",exact=True)).to_have_count(2)
         page.get_by_label("Filter application history").select_option("SUBMITTED")
         expect(page.get_by_text("No matching recent tasks.")).to_be_visible()
-        assert [b["action"] for b in state["calls"]]==["set_continuous","set_continuous","enqueue_url_batch"],state["calls"]
+        assert [b["action"] for b in state["calls"]]==["start_master","stop_master","enqueue_url_batch"],state["calls"]
         assert "owner/browser-workspace" not in state["paths"]
         assert "owner/observe" not in state["paths"]
         assert len(browser.contexts[0].pages)==1

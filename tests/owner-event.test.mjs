@@ -10,7 +10,7 @@ function fixture(){
  for(const file of ["014_event_delivery_preview","015_event_recovery","016_event_checkpoint_resume","017_event_automation_control","018_event_reverification_health"]) db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
  const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
  const env={AUTOMATION_PASSWORD:owner,EVENT_OWNER_KEY:"o".repeat(40),EVENT_WORKER_KEY:"w".repeat(40),EVENT_PREVIEW_ENABLED:"1",EVENT_APPROVED_HOSTS:"jobs.example.com",DB:{prepare:sql=>wrap(sql),batch:async xs=>{db.exec("BEGIN");try{for(const x of xs)await x.run();db.exec("COMMIT")}catch(e){db.exec("ROLLBACK");throw e}}}};
- const call=(b,k=owner)=>{const request=new Request("https://example.test/api/owner/event",{method:b?"POST":"GET",headers:{"X-Automation-Password":k,"Content-Type":"application/json"},body:b?JSON.stringify(b):undefined});return b?onRequestPost({request,env}):onRequestGet({request,env});};
+ const call=(b,k=owner)=>{const request=new Request("https://example.test/api/owner/event",{method:b?"POST":"GET",headers:{"X-Automation-Password":k,"Content-Type":"application/json","Origin":"https://example.test"},body:b?JSON.stringify(b):undefined});return b?onRequestPost({request,env}):onRequestGet({request,env});};
  const worker=b=>handle({env,request:new Request("https://example.test/api/worker/event-preview",{method:"POST",headers:{"X-Event-Key":env.EVENT_WORKER_KEY},body:JSON.stringify(b)})},"worker");
  return {db,env,call,worker};
 }
@@ -54,4 +54,27 @@ test("owner receives real aggregate counts and dispatch configuration without ex
  for(let i=0;i<105;i++) f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES(?,?,?,?,?,?,?,?)").run("t"+i,"j"+i,JSON.stringify({title:"Fixture",company:"Fixture",target_url:"https://jobs.example.com/role"}),"hash","QUEUED",1,1,"continuous");
  f.db.prepare("INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at) VALUES(?,?,?,?)").run("secret-reservation","accepted",Math.floor(Date.now()/1000),1);
  const data=await(await f.call()).json();assert.equal(data.tasks.length,100);assert.equal(data.counts.QUEUED,105);assert.equal(data.dispatch.continuous_ready,true);assert.equal(data.dispatch.used_24h,1);assert.equal(data.dispatch.daily_limit,3);assert.deepEqual(data.dispatch.active,{state:"accepted"});assert.ok(!JSON.stringify(data).includes("secret-reservation"));assert.ok(!JSON.stringify(data).includes("private-fixture"));
+});
+
+test("one owner start enables discovery and verified submission together; master stop revokes both and cancels queued manual work",async()=>{
+ const f=fixture();
+ for(const file of ["020_submission_intents","021_continuous_dispatch","022_owner_url_dispatch_scope","023_submission_execution_fence"])f.db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ f.db.exec("CREATE TABLE tasks(status TEXT)");
+ const body={action:"start_master",confirm_submit:true,daily_cap:5};
+ assert.equal((await f.call(body,"bad")).status,401);
+ assert.equal((await f.call(body)).status,409);
+ Object.assign(f.env,{EVENT_CONTINUOUS_WAKE_ENABLED:"1",EVENT_AUTO_SUBMIT_ENABLED:"1",GH_REPO_OWNER:"anuroop258",GH_REPO_NAME:"autonomous-career-agent-cloud",GH_DISPATCH_TOKEN:"fixture",CONTINUOUS_DAILY_RUN_CAP:"5"});
+ assert.equal((await f.call({...body,confirm_submit:false})).status,400);
+ const result=await(await f.call(body)).json();
+ assert.equal(result.enabled,true);assert.equal(result.submission_enabled,true);assert.equal(result.daily_cap,5);assert.equal(result.dispatch.status,"idle_or_fenced");
+ assert.equal(f.db.prepare("SELECT enabled FROM event_automation_control").get().enabled,1);
+ assert.equal(f.db.prepare("SELECT enabled FROM event_submission_policy").get().enabled,1);
+ for(const [id,origin,state] of [["manual","manual","QUEUED"],["continuous","continuous","QUEUED"],["running","continuous","CLAIMED"]])
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES(?,?,?,?,?,?,?,?)").run(id,id,"{}","hash",state,1,1,origin);
+ assert.equal((await f.call({action:"stop_master"})).status,200);
+ assert.equal(f.db.prepare("SELECT enabled FROM event_automation_control").get().enabled,0);
+ assert.equal(f.db.prepare("SELECT enabled FROM event_submission_policy").get().enabled,0);
+ assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='manual'").get().state,"CANCELLED");
+ assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='continuous'").get().state,"QUEUED");
+ assert.equal(f.db.prepare("SELECT stop_requested FROM event_application_tasks WHERE task_id='running'").get().stop_requested,1);
 });
