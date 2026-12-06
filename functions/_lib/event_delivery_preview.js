@@ -179,7 +179,7 @@ export async function handle({request,env},role){
   if(b.action==='reverify'){
    const stamp=Date.parse(b.verified_at)/1000;
    if(!Number.isFinite(stamp)||stamp<t-60||stamp>t+5)return json({error:'invalid fresh verification'},400);
-   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND (origin='continuous' OR (origin='manual' AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1 AND ?=1)) AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t).first();return json(r||{error:'verification not authorized'},r?200:409);
+   const r=await stmt("UPDATE event_application_tasks SET last_verified_at=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND (origin='continuous' OR (origin='manual' AND ((json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1) OR (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL AND json_extract(payload,'$.owner_authorized_fill')=1)) AND ?=1)) AND lease_until>? AND launch_started=0 AND stop_requested=0 RETURNING last_verified_at",Math.floor(stamp),t,id,lease,env.EVENT_OWNER_URL_BATCH_ENABLED==='1'?1:0,t).first();return json(r||{error:'verification not authorized'},r?200:409);
   }
   if(b.action==='begin'){
    // Commit before spawning the browser CLI. Lost begin acknowledgement is uncertain.
