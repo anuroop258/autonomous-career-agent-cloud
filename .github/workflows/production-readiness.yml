@@ -97,6 +97,7 @@ jobs:
           groups = value.get('counts')
           groups = groups if isinstance(groups, list) else []
           print(json.dumps({'check':'event_state_counts','counts':{x['state']:x['n'] for x in groups if isinstance(x,dict) and x.get('state') in ('QUEUED','CLAIMED','DRY_RUN_READY','ACTION_REQUIRED','BLOCKED','UNKNOWN_OUTCOME','CANCELLED') and type(x.get('n')) is int}}))
+          print(json.dumps({'check':'task_outcomes','tasks':[{k:x.get(k) for k in ('state','outcome','attempt','launch_started','updated_at')} for x in value.get('tasks',[]) if isinstance(x,dict)]}))
           states = {x.get('state') for x in groups if isinstance(x, dict) and isinstance(x.get('n'), int) and x['n'] > 0 and isinstance(x.get('state'), str)}
           budget = value.get('apify_budget')
           budget = budget if isinstance(budget, dict) else {}
