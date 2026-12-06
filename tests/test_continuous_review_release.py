@@ -26,6 +26,13 @@ class ReviewRelease(unittest.TestCase):
     self.assertFalse(can_release_review_task({**r,'applications_submitted':None},'verified-state'))
     self.assertFalse(can_release_review_task({**r,'applications_submitted':False},'verified-state'))
     self.assertFalse(can_release_review_task({**r,'capture_warnings':['SNAPSHOT_INCOMPLETE_write_IOError']},'verified-state'))
+ def test_known_form_error_and_lost_review_do_not_stop_other_vacancies(self):
+  for status,outcome in [('BLOCKED','FORM_ERROR'),('ACTION_REQUIRED','RECOVERY_TAB_LOST')]:
+   r={'status':status,'outcome':outcome,'applications_submitted':0}
+   self.assertTrue(can_release_review_task(r,'persisted-state'))
+   for change in ({'status':'UNKNOWN_OUTCOME'},{'applications_submitted':None},{'applications_submitted':1}):
+    self.assertFalse(can_release_review_task({**r,**change},'persisted-state'))
+   self.assertFalse(can_release_review_task(r,None))
  def test_wrong_terminal_pair_or_uncertain_failure_still_fenced(self):
   for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','QUESTION_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
    self.assertFalse(can_release_review_task({'status':status,'outcome':outcome,'applications_submitted':0},'verified-state'))
