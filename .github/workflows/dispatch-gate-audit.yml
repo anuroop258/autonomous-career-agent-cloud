@@ -1,0 +1,31 @@
+name: Read-only production dispatch gate audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/dispatch-gate-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/dispatch-gate-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read aggregate gate reasons only
+        env:
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.error
+          url = 'https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?dispatch_audit=1'
+          req=urllib.request.Request(url, headers={'X-Integration-Key':os.environ['CLOUD_CONTROL_API_KEY'], 'User-Agent':'CareerAgent-read-only-audit'})
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  d=json.load(r).get('diagnostic', {})
+              counts={k:v for k,v in d.get('counts',{}).items() if type(v) is int}
+              reasons=[x for x in d.get('reasons',[]) if isinstance(x,str) and x.isupper() and len(x)<80]
+              print('DISPATCH_GATE',json.dumps({'counts':counts,'reasons':reasons}))
+          except urllib.error.HTTPError as e:
+              print('AUDIT_HTTP',e.code)
+              raise SystemExit(1)
+          PY
