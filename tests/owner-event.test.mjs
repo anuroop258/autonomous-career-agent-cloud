@@ -178,7 +178,7 @@ function reviewFixture(state='ACTION_REQUIRED',outcome='ATS_REVIEW_READY'){
 }
 test('owner consent reclaims the same review task without creating a submission permit',async()=>{
  const original=global.fetch;
- try{for(const [state,outcome] of [['ACTION_REQUIRED','ATS_REVIEW_READY'],['DRY_RUN_READY','READY_TO_SUBMIT']]){
+ try{for(const [state,outcome] of [['ACTION_REQUIRED','ATS_REVIEW_READY'],['DRY_RUN_READY','READY_TO_SUBMIT'],['ACTION_REQUIRED','QUESTION_UNRESOLVED']]){
   const f=reviewFixture(state,outcome);global.fetch=async(url)=>String(url).endsWith('/workspace/parked-status')?Response.json({task_id:f.id,resume_url:f.url}):new Response(null,{status:204});
   assert.equal((await f.call({...f.body,confirm_no_submission:false})).status,400);
   assert.equal((await f.call(f.body)).status,202);
@@ -214,4 +214,22 @@ test("dashboard counts retained reviews and distinguishes current saved drafts a
  const d=await(await f.call()).json();assert.equal(d.available,true);assert.equal(d.counts.DRY_RUN_READY,1);assert.equal(d.counts.ACTION_REQUIRED,1);assert.equal(d.counts.SUBMITTED,1);assert.equal(d.counts.UNKNOWN_OUTCOME,1);
  const byId=Object.fromEntries(d.tasks.map(t=>[t.task_id,t]));assert.equal(byId.review.draft_available,true);assert.equal(byId.challenge.draft_available,false);assert.equal(byId.submitted.draft_available,false);assert.equal(byId.submitted.state,"SUBMITTED");assert.equal(byId.uncertain.draft_available,false);assert.ok(!JSON.stringify(d).includes("private-ciphertext"));
  f.db.prepare("UPDATE assistance_drafts SET expires_at=? WHERE task_id='review'").run(now-1);assert.equal((await(await f.call()).json()).tasks.find(t=>t.task_id==="review").draft_available,false);
+});
+
+
+test("unresolved-question partial form retention and encrypted draft are owner-only",async()=>{
+ const f=reviewFixture('ACTION_REQUIRED','QUESTION_UNRESOLVED');
+ const lease="abcdef12-1234-1234-1234-123456789abc";
+ f.db.prepare("UPDATE event_application_tasks SET lease=? WHERE task_id=?").run(lease,f.id);
+ const runner={Authorization:"Bearer "+f.env.RAILWAY_RUNNER_API_KEY};
+ const auth={"X-Automation-Password":owner,Origin:"https://example.test"};
+ const retained=await import("../functions/api/owner/retained-browser-status.js");
+ const drafts=await import("../functions/api/owner/assistance-draft.js");
+ const call=(fn,body,headers)=>fn({env:f.env,request:new Request("https://example.test/api/owner/fixture",{method:"POST",headers,body:JSON.stringify(body)})});
+ assert.equal((await call(retained.onRequestPost,{task_id:f.id,reason:"QUESTION_UNRESOLVED",verified:true,remaining:3600},runner)).status,200);
+ const fields=[{label:"Full name",kind:"text",value:"Synthetic Candidate"}];
+ assert.equal((await call(drafts.onRequestPost,{action:"save",task_id:f.id,lease,reason:"QUESTION_UNRESOLVED",fields},runner)).status,200);
+ const result=await(await call(drafts.onRequestPost,{action:"read",task_id:f.id},auth)).json();assert.deepEqual(result.fields,fields);
+ const task=(await(await f.call()).json()).tasks.find(t=>t.task_id===f.id);assert.equal(task.retained_browser.available,true);assert.equal(task.draft_available,true);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_submission_intents").get().n,0);
 });
