@@ -14,7 +14,7 @@ async function reconcileOne(env, row) {
       if(run.status!=='completed')return;
       // Only reconcile after the detached Railway worker reports terminal.
       // A failed persistence step never erases the per-vacancy D1 receipts.
-      if(!row.github_run_id&&row.status==='queued')return;
+      if(row.status==='queued'&&!row.started_at){await env.DB.prepare("UPDATE tasks SET status='failed',error='NATIVE_WORKFLOW_ENDED_BEFORE_START',finished_at=?,updated_at=? WHERE task_id=? AND status='queued'").bind(new Date().toISOString(),new Date().toISOString(),row.task_id).run();return;}
       const result=await runner(env,'/native-naukri-result/'+row.task_id);
       if(result.status===202)return;
       if(result.status!==200){
