@@ -1,3 +1,4 @@
+import {marker,runner} from '../../_lib/native_naukri.js';
 import { json } from "../../_lib/common.js";
 import { findWorkflowRun, getWorkflowRun, cancelWorkflowRun, terminalTaskStatus } from "../../_lib/github.js";
 
@@ -8,6 +9,24 @@ async function reconcileOne(env, row) {
     if (!run) return;
     if (!row.github_run_id && run.id) {
       await env.DB.prepare("UPDATE tasks SET github_run_id=?,updated_at=? WHERE task_id=?").bind(run.id, new Date().toISOString(), row.task_id).run();
+    }
+    if(row.job_ref===marker){
+      if(run.status!=='completed')return;
+      // Only reconcile after the detached Railway worker reports terminal.
+      // A failed persistence step never erases the per-vacancy D1 receipts.
+      if(!row.github_run_id&&row.status==='queued')return;
+      const result=await runner(env,'/native-naukri-result/'+row.task_id);
+      if(result.status===202)return;
+      if(result.status!==200){
+        // No result after a host restart is not a completed submission. Keep
+        // the native fence until the bounded run could no longer be executing.
+        if(result.status!==404||Date.now()-Date.parse(row.started_at||row.requested_at)<900000)return;
+      }
+      const t=new Date().toISOString();
+      await env.DB.batch([
+       env.DB.prepare("UPDATE native_naukri_intents SET state='UNCERTAIN',updated_at=? WHERE task_id=? AND state='ARMED'").bind(t,row.task_id),
+       env.DB.prepare("UPDATE tasks SET status='failed',error='NATIVE_RECONCILIATION_REQUIRED',finished_at=?,updated_at=? WHERE task_id=? AND status IN ('queued','running','stopping')").bind(t,t,row.task_id)]);
+      return;
     }
     if (row.status === "stopping" || Number(row.stop_requested) === 1) {
       if (run.status !== "completed") {
