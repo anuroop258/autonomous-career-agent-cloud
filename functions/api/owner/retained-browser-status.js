@@ -1,7 +1,7 @@
 // Runner-authenticated, metadata-only heartbeat for an existing original browser.
 // Never grants a lease, reopens a vacancy, submits or writes browser state.
 const reply=(d,s=200)=>Response.json(d,{status:s,headers:{'Cache-Control':'no-store, private'}});
-const reasons=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','ATS_REVIEW_READY','READY_TO_SUBMIT']);
+const reasons=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','QUESTION_UNRESOLVED','ATS_REVIEW_READY','READY_TO_SUBMIT']);
 const schema="CREATE TABLE IF NOT EXISTS retained_browser_health (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL, verified INTEGER NOT NULL CHECK(verified IN (0,1)), last_seen INTEGER NOT NULL, expires_at INTEGER NOT NULL)";
 function equal(a,b){if(typeof a!=='string'||a.length<32||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 export async function onRequestPost({request,env}){
