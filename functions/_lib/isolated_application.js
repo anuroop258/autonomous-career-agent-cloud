@@ -8,11 +8,11 @@ export const isolationCandidate=`SELECT d.dispatch_id,d.workflow_run_id,d.state 
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  ORDER BY d.updated_at LIMIT 1`;
-export async function isolateEndedApplication(env,fetcher=fetch,t=Math.floor(Date.now()/1000)){
+export async function isolateEndedApplication(env,fetcher=fetch,t=Math.floor(Date.now()/1000),expectedDispatch=null){
  if(!env.DB||!env.GH_DISPATCH_TOKEN||env.GH_REPO_OWNER!=='anuroop258'||env.GH_REPO_NAME!=='autonomous-career-agent-cloud')return false;
  try{
   const d=await env.DB.prepare(isolationCandidate).bind(t-300,t).first();
-  if(!d||!/^\d{1,24}$/.test(String(d.workflow_run_id))||!providerIdentity(JSON.parse(d.payload).target_url))return false;
+  if(!d||(expectedDispatch&&d.dispatch_id!==expectedDispatch)||!/^\d{1,24}$/.test(String(d.workflow_run_id))||!providerIdentity(JSON.parse(d.payload).target_url))return false;
   const response=await fetcher('https://api.github.com/repos/anuroop258/autonomous-career-agent-cloud/actions/runs/'+d.workflow_run_id,{redirect:'manual',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+env.GH_DISPATCH_TOKEN,Accept:'application/vnd.github+json','User-Agent':'CareerAgent-vacancy-isolation'}});
   if(!response.ok)return false;
   const run=await response.json();
@@ -21,7 +21,7 @@ export async function isolateEndedApplication(env,fetcher=fetch,t=Math.floor(Dat
   const args=[t-300,t,d.dispatch_id,d.workflow_run_id,d.dispatch_updated,d.task_id,d.task_state,d.outcome,d.lease_until];
   const result=await env.DB.batch([
    env.DB.prepare(`SELECT CASE WHEN ${guard} THEN 1 ELSE json('isolation state changed') END`).bind(...args),
-   env.DB.prepare('UPDATE event_application_tasks SET stop_requested=1, state=CASE WHEN EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id AND i.state='CONFIRMED') THEN 'BLOCKED' WHEN state='CLAIMED' THEN 'UNKNOWN_OUTCOME' ELSE state END, outcome=CASE WHEN EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id AND i.state='CONFIRMED') THEN 'SUBMITTED' WHEN state='CLAIMED' THEN 'SUBMISSION_UNCERTAIN' ELSE outcome END WHERE task_id=? AND state=? AND lease_until=?').bind(d.task_id,d.task_state,d.lease_until),
+   env.DB.prepare(`UPDATE event_application_tasks SET stop_requested=1, state=CASE WHEN EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id AND i.state='CONFIRMED') THEN 'BLOCKED' WHEN state='CLAIMED' THEN 'UNKNOWN_OUTCOME' ELSE state END, outcome=CASE WHEN EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id AND i.state='CONFIRMED') THEN 'SUBMITTED' WHEN state='CLAIMED' THEN 'SUBMISSION_UNCERTAIN' ELSE outcome END WHERE task_id=? AND state=? AND lease_until=?`).bind(d.task_id,d.task_state,d.lease_until),
    // Expired lease + terminated workflow: this permit can never arm another click.
    // Preserve its identity, armed timestamp, receipt evidence and unique constraints.
    env.DB.prepare("UPDATE event_submission_intents SET state='UNCERTAIN',updated_at=? WHERE task_id=? AND state='RESERVED'").bind(t,d.task_id),
