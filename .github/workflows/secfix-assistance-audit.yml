@@ -1,0 +1,66 @@
+name: Exact Secfix assistance audit
+on:
+  pull_request:
+    paths: ['.github/workflows/secfix-assistance-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.head_ref == 'audit/secfix-unresolved-question' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install cryptography
+      - name: Read exact saved task diagnostic and assistance metadata
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          python - <<'PY'
+          import io,os,json,re,zipfile
+          from pathlib import Path
+          from cryptography.fernet import Fernet
+          task='cdcc86ad-cfda-4418-ada1-5dc4269020d7'
+          key=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
+          root=Path('private-data')
+          for p in (root/'state-conflicts'/(task+'.enc'),root/'career-agent-private.enc'):
+              if not p.is_file():continue
+              with zipfile.ZipFile(io.BytesIO(key.decrypt(p.read_bytes()))) as z:
+                  n='cloud_private/diagnostics/'+task+'.enc'
+                  if n not in z.namelist():continue
+                  raw=key.decrypt(z.read(n)).decode('utf-8','replace')
+                  print('DIAGNOSTIC_LENGTH',len(raw))
+                  for m in re.finditer(r'COMPANY SITE RESULT[\r\n =]+',raw):
+                      try:
+                          d,_=json.JSONDecoder().raw_decode(raw[m.end():])
+                          print('FORM_RESULT',json.dumps({k:d.get(k) for k in ('status','resume_uploaded','fields_filled','ats','validation_errors_visible') if type(d.get(k)) in (str,int,bool)}))
+                          qs=d.get('unresolved_questions',[])
+                          print('UNRESOLVED_COUNT',len(qs) if isinstance(qs,list) else None)
+                          for q in qs if isinstance(qs,list) else []:
+                              if isinstance(q,dict):
+                                  print('QUESTION',json.dumps({k:str(q[k])[:500] for k in ('question','label','field','reason','type','field_type','error','status') if k in q and isinstance(q[k],str)}))
+                              elif isinstance(q,str):print('QUESTION',json.dumps(q[:500]))
+                      except Exception:pass
+                  for line in raw.splitlines():
+                      if re.search(r'(?i)(unresolved|unanswered|validation failed|missing required|no matching option|answer audit|cannot answer|unable to answer)',line) and not re.search(r'(?i)(email|phone|password|token|secret|@|https?://|bearer)',line):
+                          print('SAFE_MARKER',line[:300])
+                  names=[x for x in z.namelist() if x.startswith('cloud_private/checkpoints/'+task+'/')]
+                  print('CHECKPOINT_COUNT',len(names))
+                  for n in names:
+                      try:
+                          c=json.loads(key.decrypt(z.read(n)))
+                          if isinstance(c,dict):
+                              print('CHECKPOINT_INFO',json.dumps({'keys':sorted(c.keys()),'phase':c.get('phase'),'reason':c.get('reason'),'step':c.get('step')}))
+                      except Exception:pass
+                  break
+          else:raise SystemExit('Exact encrypted diagnostic unavailable')
+          PY
