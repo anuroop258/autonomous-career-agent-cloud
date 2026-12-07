@@ -28,7 +28,7 @@ jobs:
           assert d.get('ready') and isinstance(d.get('selection_exclusions'),list)
           rows=d['selection_exclusions']
           print('LEDGER_ROWS',len(rows))
-          candidates=[('lever','jobtwine','582a153b-575c-495c-8897-31b9d8a62bdb'),('ashby','sugarai','7bffd60c-33af-4d98-bea3-cb92fa65d6c5'),('ashby','aiprise','4994f7fc-b974-420f-9823-32d6c493f5c2'),('ashby','sarvam','0a5bf81d-3370-47e6-88f4-14aa5102ba72'),('lever','portcast','f18cc64e-c34a-416c-b213-62a39906260e')]
+          candidates=[('ashby','secfix','583140f4-b26c-47b4-a9be-c7a88dc3c0f5'),('lever','jobtwine','582a153b-575c-495c-8897-31b9d8a62bdb'),('ashby','sugarai','7bffd60c-33af-4d98-bea3-cb92fa65d6c5'),('ashby','aiprise','4994f7fc-b974-420f-9823-32d6c493f5c2'),('ashby','sarvam','0a5bf81d-3370-47e6-88f4-14aa5102ba72'),('lever','portcast','f18cc64e-c34a-416c-b213-62a39906260e')]
           for p,b,i in candidates:
               seen=any(i in str(x.get(k,'' )).lower() for x in rows for k in ('job_key','job_url','target_url'))
               try:
