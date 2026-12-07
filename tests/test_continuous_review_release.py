@@ -7,6 +7,12 @@ class ReviewRelease(unittest.TestCase):
  def test_human_action_is_terminal_for_this_dispatch_not_the_queue(self):
   for outcome in HUMAN_REQUIRED_OUTCOMES:
    self.assertTrue(can_release_review_task({'status':'ACTION_REQUIRED','outcome':outcome,'applications_submitted':0},'encrypted-state-persisted'))
+ def test_question_assistance_and_legacy_pre_submit_failure_release_only_after_persistence(self):
+  for status in ('ACTION_REQUIRED','BLOCKED'):
+   result={'status':status,'outcome':'QUESTION_UNRESOLVED','applications_submitted':0}
+   self.assertTrue(can_release_review_task(result,'verified-state'))
+   self.assertFalse(can_release_review_task(result,None))
+   self.assertFalse(can_release_review_task({**result,'applications_submitted':None},'verified-state'))
  def test_no_release_without_state_or_exact_zero_submission(self):
   good={'status':'ACTION_REQUIRED','outcome':'CAPTCHA_REQUIRED','applications_submitted':0}
   self.assertFalse(can_release_review_task(good,None))
@@ -40,7 +46,7 @@ class ReviewRelease(unittest.TestCase):
   for change in ({'outcome':'SUBMISSION_UNCERTAIN'},{'status':'UNKNOWN_OUTCOME'},{'applications_submitted':None},{'applications_submitted':1},{'capture_warnings':['SNAPSHOT_INCOMPLETE_write_IOError']}):
    self.assertFalse(can_release_review_task({**r,**change},'verified-state'))
  def test_wrong_terminal_pair_or_uncertain_failure_still_fenced(self):
-  for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','QUESTION_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
+  for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','ATS_SCOPE_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
    self.assertFalse(can_release_review_task({'status':status,'outcome':outcome,'applications_submitted':0},'verified-state'))
  def test_summary_reports_submission_only_with_exact_receipt_and_status(self):
   result={'status':'SUBMITTED','outcome':'SUBMITTED','applications_submitted':1,'submission_confirmed':True,'persisted':True,'dispatch_finished':True}
