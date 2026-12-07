@@ -23,12 +23,12 @@ jobs:
           url='https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?audit=1'
           req=urllib.request.Request(url,headers={'X-API-Key':os.environ['CLOUD_CONTROL_API_KEY'],'User-Agent':'CareerAgent-read-only-audit'})
           with opener.open(req,timeout=45) as r:d=json.load(r)
-          target='3763c791-a387-4078-9ca4-00cbfbf9b1a6'
+          target='583140f4-b26c-47b4-a9be-c7a88dc3c0f5'
           rows=d.get('tasks',[])
           fields=('task_id','state','outcome','attempt','launch_started','updated_at')
           matches=[{k:x.get(k) for k in fields} for x in rows if target in str(x.get('job_url','')) or target in str(x.get('target_url',''))]
-          print('EXACT_AIPRISE',json.dumps(matches))
-          print('RECENT_TASKS',json.dumps([{**{k:x.get(k) for k in fields},'is_aiprise':target in str(x.get('target_url',''))} for x in rows[:5]]))
+          print('EXACT_SECFIX',json.dumps(matches))
+          print('RECENT_TASKS',json.dumps([{**{k:x.get(k) for k in fields},'is_secfix':target in str(x.get('target_url',''))} for x in rows[:5]]))
           ids={x['task_id'] for x in matches}
           print('EXACT_HISTORY',json.dumps([{k:x.get(k) for k in ('task_id','attempt','state','outcome','recorded_at')} for x in d.get('attempt_history',[]) if x.get('task_id') in ids]))
           PY
