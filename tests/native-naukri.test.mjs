@@ -6,7 +6,7 @@ const task='12345678-1234-1234-1234-123456789abc',other='22345678-1234-1234-1234
 const stamp='2026-12-07T00:00:00Z',url='https://www.naukri.com/job-listings-ai-engineer-123456789012';
 function fixture(){
  const db=new DatabaseSync(':memory:');
- db.exec(`CREATE TABLE tasks(task_id TEXT PRIMARY KEY,portal TEXT,max_jobs INTEGER,status TEXT,requested_at TEXT,updated_at TEXT,stop_requested INTEGER DEFAULT 0,error TEXT);
+ db.exec(`CREATE TABLE tasks(task_id TEXT PRIMARY KEY,portal TEXT,max_jobs INTEGER,status TEXT,requested_at TEXT,updated_at TEXT,stop_requested INTEGER DEFAULT 0,error TEXT,log_tail TEXT);
  CREATE TABLE task_details(task_id TEXT,job_ref TEXT);
  CREATE TABLE event_application_tasks(state TEXT,stop_requested INTEGER);
  CREATE TABLE event_continuous_dispatch(state TEXT);
@@ -61,4 +61,19 @@ test('manual pause requires explicit durable owner acknowledgement',async()=>{
  assert.equal((await f.call('check')).resume,true);
  assert.equal((await f.call('resume_consumed',{reason:'LOGIN_REQUIRED'})).resumed,true);
  assert.equal((await f.call('check')).resume,false);
+});
+
+test('native progress reports only stage and bounded counters without private content',async()=>{
+ const f=fixture();f.reserve();f.activate();
+ const fields={stage:'matching',reason:null,discovered:12,search_pages:1,inspected:3,eligible:1,attempted:0,applications_submitted:0,skipped:2,preclick_errors:0};
+ assert.deepEqual(await f.call('progress',fields),{recorded:true});
+ const saved=f.db.prepare('SELECT log_tail FROM tasks').get().log_tail;
+ assert.match(saved,/stage=matching; discovered=12/);
+ assert.match(saved,/inspected=3; eligible=1/);
+ await f.call('progress',{...fields,reason:'private form data'});
+ assert.equal(f.db.prepare('SELECT log_tail FROM tasks').get().log_tail,saved);
+ await f.call('progress',{...fields,discovered:-1});
+ assert.equal(f.db.prepare('SELECT log_tail FROM tasks').get().log_tail,saved);
+ f.db.exec("UPDATE tasks SET stop_requested=1");
+ assert.deepEqual(await f.call('progress',fields),{recorded:false});
 });

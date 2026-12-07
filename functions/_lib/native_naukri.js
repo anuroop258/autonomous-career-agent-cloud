@@ -58,8 +58,22 @@ export async function nativeTask(env,id){
  if(!uuid(id))return null;
  return env.DB.prepare("SELECT t.* FROM tasks t JOIN task_details d ON d.task_id=t.task_id WHERE t.task_id=? AND t.portal='naukri' AND d.job_ref=?").bind(id,marker).first();
 }
+const nativeStages=new Set(['connecting_browser','verifying_login','searching','matching','applying','receipt_confirmed','waiting_for_owner']);
+const nativeReasons=new Set(['LOGIN_REQUIRED','LOGIN_UNVERIFIED','HUMAN_VERIFICATION_REQUIRED','QUESTION_UNRESOLVED','ACCESS_DENIED','RATE_LIMITED','UNEXPECTED_ORIGIN','PRECLICK_ERROR','RUNTIME_ERROR','ORIGINAL_TAB_CHANGED','SUBMISSION_UNCERTAIN']);
+const nativeCounts=['discovered','search_pages','inspected','eligible','attempted','applications_submitted','skipped','preclick_errors'];
+export function nativeProgress(data){
+ const counts=nativeCounts.map(k=>k+'='+Math.max(0,Math.min(10000,Number.isInteger(data[k])?data[k]:0))).join('; ');
+ const stage=nativeStages.has(data.stage)?data.stage:'unknown';
+ const reason=nativeReasons.has(data.reason)?'; reason='+data.reason:'';
+ return 'stage='+stage+reason+'; '+counts;
+}
 export async function nativeCallback(env,b){
  const task=await nativeTask(env,b.task_id);if(!task)return reply({detail:'Native task not found'},404);
+ if(b.action==='progress'){
+ if(!nativeStages.has(b.stage)||(b.reason!=null&&!nativeReasons.has(b.reason))||nativeCounts.some(k=>!Number.isInteger(b[k])||b[k]<0||b[k]>10000))return reply({detail:'Invalid native diagnostic'},400);
+ const row=await env.DB.prepare("UPDATE tasks SET log_tail=?,updated_at=? WHERE task_id=? AND status='running' AND stop_requested=0 RETURNING task_id").bind(nativeProgress(b),now(),task.task_id).first();
+ return reply({recorded:!!row});
+ }
  if(b.action==='check'){
  const n=await env.DB.prepare("SELECT COUNT(*) AS n FROM native_naukri_intents WHERE task_id=? AND state='CONFIRMED'").bind(task.task_id).first();
  return reply({allowed:task.status==='running'&&!task.stop_requested,max_jobs:task.max_jobs,resume:String(task.error||'').startsWith('NATIVE_RESUME:'),confirmed:n?.n??0});

@@ -72,6 +72,6 @@ def main():
         if code not in (200,201):raise RuntimeError("Native encrypted state not persisted")
     code,ack=call("finish",persisted=bool(updated))
     if code!=200 or ack.get("ok") is not True:raise RuntimeError("Native terminal acknowledgement unavailable")
-    print("NATIVE_RESULT",result.get("status"),"inspected",result.get("inspected"),"eligible",result.get("eligible"),"confirmed",ack.get("applications_submitted"))
+    print("NATIVE_RESULT",result.get("status"),"stage",result.get("stage"),"reason",result.get("reason"),"discovered",result.get("discovered"),"pages",result.get("search_pages"),"inspected",result.get("inspected"),"eligible",result.get("eligible"),"attempted",result.get("attempted"),"confirmed",ack.get("applications_submitted"))
     return 0 if result.get("status") in ("COMPLETE","TIME_BUDGET") else 1
 if __name__=="__main__":raise SystemExit(main())
