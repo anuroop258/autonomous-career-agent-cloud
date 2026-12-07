@@ -85,7 +85,7 @@ jobs:
                           module=ast.parse(Path(resume_tailer.__file__).read_text())
                           fn=next(n for n in ast.walk(module) if isinstance(n,ast.FunctionDef) and n.name=='tailor')
                           start=next(i for i,n in enumerate(fn.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='authenticity_flags' for t in n.targets))
-                          stop=next(i for i in range(start+1,len(fn.body)) if isinstance(fn.body[i],ast.Assign) and any(isinstance(t,ast.Name) and t.id=='report' for t in n.targets))
+                          stop=next(i for i in range(start+1,len(fn.body)) if isinstance(fn.body[i],ast.Assign) and any(isinstance(t,ast.Name) and t.id=='report' for t in fn.body[i].targets))
                           jd_files=[x for x in names if x.endswith('.career-verified-jd.txt') or x==folder+'/job_description.txt']
                           import urllib.request
                           with urllib.request.urlopen('https://api.lever.co/v0/postings/merklescience/'+posting,timeout=20) as response:job=json.load(response)
