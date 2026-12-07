@@ -1,0 +1,73 @@
+name: Exact resume contract audit
+on:
+  pull_request:
+    paths: ['.github/workflows/merkle-contract-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.head_ref == 'audit/merkle-resume-contract' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install cryptography pymupdf
+      - name: Compare exact saved resume metadata to final action guard
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          python - <<'PY'
+          import io,os,json,re,zipfile,hashlib
+          import pymupdf
+          from pathlib import Path,PurePosixPath
+          from cryptography.fernet import Fernet
+          task='2f78a238-8bd4-4ac7-beb5-ea460c8ff0d8'
+          posting='e663b69b-264a-4bd7-b04d-fb3c0a824a28'
+          key=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          root=Path('private-data')
+          for p in (root/'state-conflicts'/(task+'.enc'),root/'career-agent-private.enc'):
+              if not p.is_file():continue
+              with zipfile.ZipFile(io.BytesIO(key.decrypt(p.read_bytes()))) as z:
+                  n='cloud_private/diagnostics/'+task+'.enc'
+                  if n not in z.namelist():continue
+                  raw=key.decrypt(z.read(n)).decode('utf-8','replace')
+                  markers=[]
+                  for line in raw.splitlines():
+                      for term in ('RESUME USED (job-tailored)','RESUME CACHE HIT','RESUME_TAILORING_REQUIRED','resume_uploaded','COMPANY SITE RESULT','503','UNAVAILABLE','overloaded','authenticity','gemini_minimal','pdflatex','fields_filled'):
+                          if term.lower() in line.lower():markers.append(term)
+                  print('ORDERED_MARKERS',json.dumps(markers))
+                  for m in re.finditer(r'COMPANY SITE RESULT[\r\n =]+',raw):
+                      try:
+                          d,_=json.JSONDecoder().raw_decode(raw[m.end():])
+                          print('FORM_RESULT',json.dumps({k:d.get(k) for k in ('status','resume_uploaded','fields_filled','ats') if type(d.get(k)) in (str,int,bool)}))
+                      except Exception:pass
+                  names=z.namelist()
+                  hits=0
+                  for n in names:
+                      if not n.endswith('/job_metadata.json'):continue
+                      try:m=json.loads(z.read(n))
+                      except Exception:continue
+                      if posting not in str(m.get('job_url','')):continue
+                      hits+=1
+                      folder=str(PurePosixPath(n).parent)
+                      pdf=folder+'/resume.pdf'
+                      masters=[x for x in names if x.endswith('resume/master_resume.tex')]
+                      profiles=[x for x in names if x.endswith('.json') and (x.endswith('/profile.json') or x=='profile.json' or re.search(r'profiles/[^/]+\.json$',x))]
+                      md={'metadata_exists':True,'exact_url':m.get('job_url')=='https://jobs.lever.co/merklescience/'+posting+'/apply','master_hash_present':bool(m.get('master_sha256')),'master_matches':any(m.get('master_sha256')==digest(z.read(x)) for x in masters),'profile_hash_present':bool(m.get('profile_sha256')),'profile_matches_any':any(m.get('profile_sha256')==digest(z.read(x)) for x in profiles),'authenticity_zero':m.get('authenticity_flags')==0,'authenticity_type':type(m.get('authenticity_flags')).__name__,'mode':m.get('tailor_mode') if m.get('tailor_mode') in ('gemini_minimal','deterministic','gemini','local','fallback') else 'other_or_missing','pdf_exists':pdf in names}
+                      if pdf in names:
+                          with pymupdf.open(stream=z.read(pdf),filetype='pdf') as doc:md.update(pdf_pages=len(doc),pdf_encrypted=doc.needs_pass)
+                      print('RESUME_CONTRACT',json.dumps(md))
+                  print('MATCHING_METADATA',hits)
+                  break
+          else:raise SystemExit('Exact diagnostic unavailable')
+          PY
