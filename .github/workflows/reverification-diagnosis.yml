@@ -1,80 +1,55 @@
-name: Read-only vacancy reverification diagnosis
+name: Read-only encrypted application diagnostics
 on:
   push:
-    branches: [main]
+    branches: [audit/weekday-submission-20261207]
     paths: ['.github/workflows/reverification-diagnosis.yml']
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
           repository: anuroop258/autonomous-career-agent-private-data
-          ref: 5bbde9e1a216b09de31c0a98c67be342be30901f
+          ref: f1db102de1f23a84006bcb3ba9b5e2afd4692fef
           token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
           path: private-data
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install cryptography python-dotenv requests google-genai
-      - name: Read exact failed vacancies and reproduce official verification without execution
+      - run: python -m pip install cryptography
+      - name: Read only exact encrypted diagnostics; never print private values
         env:
-          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
           CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
         run: |
           python - <<'PY'
-          import contextlib,io,json,os,sys,tempfile,time,urllib.request,urllib.error,zipfile
+          import io,json,os,re,zipfile
           from pathlib import Path
-          sys.path.insert(0,str(Path('tools').resolve()))
-          from event_runtime_bootstrap import api,apply_engine_patch
-          origin='https://autonomous-career-agent-cloud.pages.dev'
-          ids={'5b9d9e25-47be-498a-a3f5-bf76822b601c','16432669-b674-4cf7-9ffa-5bd523a5362f'}
-          for _ in range(15):
-              code,d=api(origin+'/api/worker/event-runtime?audit=1',token=os.environ['CLOUD_CONTROL_API_KEY'],control=True)
-              rows=[x for x in d.get('tasks',[]) if x.get('task_id') in ids]
-              if code==200 and len(rows)==2 and all(x.get('job_key') for x in rows):break
-              if code in (401,403):raise SystemExit('Read denied')
-              time.sleep(10)
-          else:raise SystemExit('Diagnostic deployment not observed')
-          private=Path('private-data').resolve()
-          with tempfile.TemporaryDirectory() as tmp:
-              root=Path(tmp)
-              zipfile.ZipFile(private/'runner/engine-source.zip').extractall(root)
-              apply_engine_patch(private,root)
-              sys.path[:0]=[str(root),str(private/'runner')]
-              from discovery_service import restore_matcher
-              from jd_matcher import JDMatcher
-              from continuous_revalidation import revalidate_published
-              from tools.official_job_discovery import endpoint,fetch_json,parse
-              with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-                  restore_matcher((private/'career-agent-private.enc').read_bytes(),os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'],root)
-                  (root/'role_config.json').write_bytes((private/'runner/role_config.json').read_bytes())
-                  matcher=JDMatcher(root)
-              cfg=json.loads((private/'runner/event_registry.json').read_text())
-              for row in rows:
-                  print('EXACT_FAILED_VACANCY',json.dumps(row,sort_keys=True))
-                  board=next(b for b in cfg['boards'] if row['job_key'].startswith(b['provider']+':'+b['board']+':'))
-                  url=endpoint(board['provider'],board['board'])
-                  try:
-                      raw=fetch_json(url)
-                      postings=parse(board['provider'],board['board'],board['company'],raw,set(board['approved_hosts']))
-                      current=next((p for p in postings if p['job_key']==row['job_key']),None)
-                      print('OFFICIAL_HTTP',json.dumps({'task_id':row['task_id'],'url':url,'status':200,'listed':current is not None,'identity_mismatches':[k for k in ('job_key','source','company','title','job_url','target_url') if current and current[k]!=row[k]]}))
-                      if current:
-                          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):match=matcher.match(current['title'],current['description'])
-                          print('OFFICIAL_POLICY',json.dumps({'task_id':row['task_id'],'location':current['location'],'employment_type':current.get('employment_type'),'published_at':current.get('published_at'),'match':{k:match.get(k) for k in ('score','eligible','experience_ok')}}))
-                      def cached(_):return raw
-                      revalidate_published(row,private/'runner/event_registry.json',None,matcher,fetch=cached)
-                      print('REVERIFICATION_NOW_PASSED',row['task_id'])
-                  except Exception as e:
-                      print('EXACT_REVERIFICATION_ERROR',json.dumps({'task_id':row['task_id'],'type':type(e).__name__,'http_status':getattr(e,'code',None),'reason':str(e)[:300]}))
-          print('READ_ONLY_COMPLETE: no enqueue, browser, resume, or submit')
+          from cryptography.fernet import Fernet
+          key=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
+          archive=zipfile.ZipFile(io.BytesIO(key.decrypt(Path('private-data/career-agent-private.enc').read_bytes())))
+          ids=['7dbffd9c-09c2-4ec9-b6c3-5799e2f8a31b','511f2e00-55f0-4cdd-b2b7-17fbb26f5f0a','ac8e6bce-091c-482d-b999-20f534144d03','ec119fa4-0a2d-45f3-a3ad-555f975e23ad']
+          signals={'captcha':r'captcha|verify you are human|not a robot','validation_required':r'field is required|this field is required|please (?:enter|select|upload)|required field','validation_invalid':r'invalid email|invalid phone|please correct|could not submit|unable to submit|submission failed|error submitting','receipt':r'thank you for (?:applying|your application)|application (?:has been )?(?:submitted|received)','network_proxy':r'ERR_PROXY_CONNECTION_FAILED','closed':r'no longer accepting applications|no longer available|position has been filled'}
+          allowed_status={'APPLIED','SUBMITTED','READY_FOR_REVIEW','QUESTION_UNRESOLVED','SUBMISSION_UNCERTAIN','ATS_SCOPE_UNRESOLVED','RECOVERABLE_ERROR','CAPTCHA_REQUIRED','TIMEOUT','RESUME_TAILORING_REQUIRED','ATS_REVIEW_REQUIRED'}
+          phases={'FINAL_FORM_CHECK','CLICK_AUTHORIZATION','FINAL_RECHECK','SUBMIT_CLICK','EMPLOYER_RESPONSE','RECEIPT_PERSISTENCE','RECEIPT_ACKNOWLEDGEMENT'}
+          for task in ids:
+              rows=[]
+              for name in archive.namelist():
+                  if name=='cloud_private/diagnostics/'+task+'.enc':
+                      raw=key.decrypt(archive.read(name)).decode('utf-8','replace')
+                      scope=re.findall(r'^ATS_SCOPE_FAILURE (frame_ambiguity|apply_control_unresolved|direct_form_not_visible|requisition_mismatch|initial_requisition_mismatch|other_scope_guard)\s*$',raw,re.M)
+                      status=re.findall(r'"status"\s*:\s*"([A-Z_]+)"',raw)
+                      rows.append({'kind':'engine','scope_failure':scope[-1] if scope else None,'statuses':[x for x in status if x in allowed_status][-8:],'signals':{k:bool(re.search(v,raw,re.I)) for k,v in signals.items()}})
+                  if name.startswith('cloud_private/checkpoints/'+task+'/') and name.endswith('-submission-diagnostic.enc'):
+                      d=json.loads(key.decrypt(archive.read(name)))
+                      reason=d.get('reason','');phase=d.get('phase')
+                      safe_reason=reason if reason in {'EMPLOYER_RESPONSE_TIMEOUT','CAPTCHA_REQUIRED','OTP_REQUIRED','VALIDATION_ERROR','JOB_EXPIRED','ALREADY_APPLIED'} or re.fullmatch(r'(?:FINAL_FORM_CHECK|CLICK_AUTHORIZATION|FINAL_RECHECK|SUBMIT_CLICK|EMPLOYER_RESPONSE|RECEIPT_PERSISTENCE|RECEIPT_ACKNOWLEDGEMENT)_(?:TimeoutError|Error|RuntimeError|HTTPError|URLError|UntrustedScope|TargetClosedError|CancelledError)',reason) else 'UNCLASSIFIED'
+                      text=d.get('post_click_page_text') or ''
+                      rows.append({'kind':'submission','phase':phase if phase in phases else 'UNCLASSIFIED','reason':safe_reason,'page_text_saved':bool(text),'page_signals':{k:bool(re.search(v,text,re.I)) for k,v in signals.items()}})
+              receipts=sum(n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('-receipt.enc') for n in archive.namelist())
+              print('EXACT_PRIVATE_DIAGNOSTIC',json.dumps({'task_id':task,'diagnostics':rows,'encrypted_receipt_files':receipts},sort_keys=True))
+          print('READ_ONLY_COMPLETE no browser, no queue, no permit, no submission, no state changes')
           PY
