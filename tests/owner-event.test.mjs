@@ -8,7 +8,7 @@ const owner="owner-secret";
 function fixture(){
  const db=new DatabaseSync(":memory:");
  for(const file of ["014_event_delivery_preview","015_event_recovery","016_event_checkpoint_resume","017_event_automation_control","018_event_reverification_health"]) db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
- const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
+ const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({success:true,results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
  const env={AUTOMATION_PASSWORD:owner,EVENT_OWNER_KEY:"o".repeat(40),EVENT_WORKER_KEY:"w".repeat(40),EVENT_PREVIEW_ENABLED:"1",EVENT_APPROVED_HOSTS:"jobs.example.com",DB:{prepare:sql=>wrap(sql),batch:async xs=>{db.exec("BEGIN");try{for(const x of xs)await x.run();db.exec("COMMIT")}catch(e){db.exec("ROLLBACK");throw e}}}};
  const call=(b,k=owner)=>{const request=new Request("https://example.test/api/owner/event",{method:b?"POST":"GET",headers:{"X-Automation-Password":k,"Content-Type":"application/json","Origin":"https://example.test"},body:b?JSON.stringify(b):undefined});return b?onRequestPost({request,env}):onRequestGet({request,env});};
  const worker=b=>handle({env,request:new Request("https://example.test/api/worker/event-preview",{method:"POST",headers:{"X-Event-Key":env.EVENT_WORKER_KEY},body:JSON.stringify(b)})},"worker");
