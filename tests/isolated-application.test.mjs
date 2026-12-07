@@ -185,3 +185,17 @@ test('clear only unsubmitted historical cloud jobs and preserve submission inten
 test('cleanup refuses active automation',async()=>{
  const f=fixture();assert.deepEqual(await clearFailed(f.env.DB,f.t),{blocked:true});
 });
+
+
+import {onRequestPost as retainedHeartbeat,readRetainedHealth} from '../functions/api/owner/retained-browser-status.js';
+test('desktop-only recovery heartbeat is visible for failed job and cannot appear for submitted job',async()=>{
+ const f=fixture(),id='12345678-1234-4234-8234-123456789abc';
+ f.addNew(newUrl,id);f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='FORM_ERROR',launch_started=1 WHERE task_id=?").run(id);
+ f.env.RAILWAY_RUNNER_API_KEY='r'.repeat(40);
+ const beat=()=>retainedHeartbeat({env:f.env,request:new Request('https://site.example/api',{method:'POST',headers:{Authorization:'Bearer '+f.env.RAILWAY_RUNNER_API_KEY},body:JSON.stringify({task_id:id,reason:'BROWSER_RECOVERY_REQUIRED',remaining:2000,verified:true})})});
+ assert.equal((await beat()).status,200);
+ assert.equal((await readRetainedHealth(f.env.DB))[id].available,true);
+ f.db.prepare("UPDATE event_application_tasks SET outcome='SUBMITTED' WHERE task_id=?").run(id);
+ assert.equal((await beat()).status,409);
+ assert.equal((await readRetainedHealth(f.env.DB))[id],undefined);
+});
