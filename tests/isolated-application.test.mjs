@@ -99,3 +99,39 @@ test('explicit retry cannot revive uncertain, launched, expired-cap, stopped, re
   "INSERT INTO applications VALUES('"+oldUrl+"','APPLIED')"
  ]){const f=prelaunchFixture();f.db.exec(sql);const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,0,sql);}
 });
+
+
+function expiredCloudFixture(){
+ const f=fixture();
+ f.db.exec("UPDATE event_application_tasks SET state='CLAIMED',outcome=NULL WHERE task_id='old'");
+ f.env.RAILWAY_RUNNER_URL='https://fixture.up.railway.app';
+ f.env.RAILWAY_RUNNER_API_KEY='r'.repeat(40);
+ f.fetcher=async url=>url.includes('api.github.com')?Response.json(f.run):Response.json({status:'UNKNOWN_OUTCOME',error_type:'TimeoutError'},{status:502});
+ return f;
+}
+test('expired exact cloud claim with no armed click is retired without claiming a submission',async()=>{
+ const f=expiredCloudFixture();f.db.exec('DELETE FROM event_submission_intents');
+ assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t,did),true);
+ assert.deepEqual({...f.db.prepare("SELECT state,outcome,stop_requested FROM event_application_tasks WHERE task_id='old'").get()},{state:'BLOCKED',outcome:'WORKER_TIMEOUT_BEFORE_CLICK',stop_requested:1});
+ assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'finished');
+ f.addNew();assert.ok(f.db.prepare(reserveSql).get('next-dispatch',f.t,f.t,f.t,f.t-86400,100));
+});
+test('expired exact cloud claim preserves armed uncertainty or confirmed receipt',async()=>{
+ for(const intent of ['RESERVED','CONFIRMED']){
+  const f=expiredCloudFixture();f.db.prepare("UPDATE event_submission_intents SET state=?,confirmation_kind=?,evidence_sha256=?").run(intent,intent==='CONFIRMED'?'employer_confirmation':null,intent==='CONFIRMED'?'a'.repeat(64):null);
+  assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t,did),true);
+  const row=f.db.prepare("SELECT state,outcome,stop_requested FROM event_application_tasks WHERE task_id='old'").get();
+  assert.equal(row.state,intent==='CONFIRMED'?'BLOCKED':'UNKNOWN_OUTCOME');
+  assert.equal(row.outcome,intent==='CONFIRMED'?'SUBMITTED':'SUBMISSION_UNCERTAIN');
+  assert.equal(row.stop_requested,1);
+  assert.equal(f.db.prepare("SELECT state FROM event_submission_intents").get().state,intent==='CONFIRMED'?'CONFIRMED':'UNCERTAIN');
+ }
+});
+test('expired claim never released while detached worker runs, result unavailable, or wrong dispatch',async()=>{
+ for(const status of [202,404,503]){
+  const f=expiredCloudFixture();const fetcher=async url=>url.includes('api.github.com')?Response.json(f.run):Response.json({status:'RUNNING'},{status});
+  assert.equal(await isolateEndedApplication(f.env,fetcher,f.t,did),false);
+  assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='old'").get().state,'CLAIMED');
+ }
+ const f=expiredCloudFixture();assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t,'different'),false);
+});
