@@ -1,4 +1,4 @@
-name: Exact Secfix assistance audit
+name: Exact AlphaGrep exception audit
 on:
   pull_request:
     paths: ['.github/workflows/secfix-assistance-audit.yml']
@@ -29,7 +29,7 @@ jobs:
           import io,os,json,re,zipfile
           from pathlib import Path
           from cryptography.fernet import Fernet
-          task='cdcc86ad-cfda-4418-ada1-5dc4269020d7'
+          task='5a169aca-096d-4ac2-b3f1-d683ef6fb5f3'
           key=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
           root=Path('private-data')
           for p in (root/'state-conflicts'/(task+'.enc'),root/'career-agent-private.enc'):
@@ -39,6 +39,9 @@ jobs:
                   if n not in z.namelist():continue
                   raw=key.decrypt(z.read(n)).decode('utf-8','replace')
                   print('DIAGNOSTIC_LENGTH',len(raw))
+                  for line in raw.splitlines():
+                      if re.search(r'^(?:Traceback|\s*File |\w+(?:Error|Exception):|\s*raise |\s*if |\s*await )',line):
+                          print('EXCEPTION_LINE',line[:500] if not re.search(r'(?i)token|secret|password|@|https?://',line) else '[redacted]')
                   for m in re.finditer(r'COMPANY SITE RESULT[\r\n =]+',raw):
                       try:
                           d,_=json.JSONDecoder().raw_decode(raw[m.end():])
