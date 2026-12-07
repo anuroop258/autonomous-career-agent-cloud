@@ -1,0 +1,24 @@
+name: Headless portal lifecycle checks
+on:
+  pull_request:
+    paths:
+      - 'src/application/common/headless_lifecycle.py'
+      - 'naukri_agent.py'
+      - 'platforms/indeed/indeed_agent.py'
+      - 'tools/run_cloud_agent.py'
+      - '.github/workflows/free-cloud-run.yml'
+      - 'tests/test_headless_lifecycle.py'
+      - '.github/workflows/headless-lifecycle-checks.yml'
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -p test_headless_lifecycle.py
+      - run: python -m py_compile naukri_agent.py platforms/indeed/indeed_agent.py src/application/common/headless_lifecycle.py tools/run_cloud_agent.py

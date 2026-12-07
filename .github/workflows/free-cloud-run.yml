@@ -139,6 +139,7 @@ jobs:
           CAREER_AGENT_TASK_ID: ${{ inputs.request_id }}
           CAREER_AGENT_PORTAL: ${{ inputs.portal }}
           CAREER_AGENT_MAX_JOBS: ${{ inputs.max_jobs }}
+          CAREER_AGENT_HEADLESS_CLEANUP: '1'
           CLOUD_CONTROL_API_BASE: ${{ vars.CLOUD_CONTROL_API_BASE }}
           CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
           CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}

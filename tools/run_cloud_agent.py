@@ -96,6 +96,8 @@ def main() -> int:
     env["JOB_AGENT_PLATFORM"] = portal
     env["CAREER_AGENT_CLOUD_RUN"] = "1"
     env["MAX_APPLICATIONS"] = max_jobs
+    if portal in {'naukri', 'indeed'} and env.get('GITHUB_ACTIONS') == 'true' and env.get('CAREER_AGENT_HEADLESS_CLEANUP') == '1':
+        env['CAREER_AGENT_HEADLESS_CLEANUP'] = '1'
     command = [sys.executable, str(ROOT / "main.py"), portal]
     print("Command: python main.py " + portal, flush=True)
     try:

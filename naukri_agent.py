@@ -24,6 +24,7 @@ from qa_engine import AnswerEngine
 from storage import db, seen, app, qa
 from jd_matcher import JDMatcher
 from src.application.common.company_website_agent import CompanyWebsiteAgent
+from src.application.common.headless_lifecycle import enabled as headless_cleanup, run_owned_job, HeadlessReviewRequired
 
 BASE = "https://www.naukri.com"
 
@@ -984,7 +985,7 @@ class NaukriAgent:
             self.current_resume_path = None
             await self.record_result(url, title, status, company=company, description=body, match=match)
             try:
-                if not leave_page_open and not page.is_closed():
+                if not leave_page_open and not page.is_closed() and not (headless_cleanup() and status == 'blocked'):
                     await page.close()
             except Exception as cleanup_error:
                 print(f"  TAB CLEANUP WARNING: {type(cleanup_error).__name__}: {cleanup_error}")
@@ -2826,6 +2827,8 @@ class NaukriAgent:
             )
 
             for url in urls:
+                if headless_cleanup() and self.native_jobs_found >= self.target_native_applications:
+                    return
                 if len(self.seen_urls) >= self.max_total_candidates:
                     print(f"  Candidate scan cap reached ({self.max_total_candidates}); ending this role.")
                     break
@@ -2844,10 +2847,12 @@ class NaukriAgent:
                 try:
                     # One broken/stalled job must never terminate the complete run.
                     # Keep the timeout finite and continue to the next fresh job tab.
-                    outcome = await asyncio.wait_for(
-                        self.process_job(context, url),
-                        timeout=120,
-                    )
+                    if headless_cleanup():
+                        outcome = await run_owned_job(self, context, url, 'naukri')
+                    else:
+                        outcome = await asyncio.wait_for(
+                            self.process_job(context, url), timeout=120,
+                        )
                     if outcome in ("external_filled", "external_blocked", "external_error", "external"):
                         self.external_jobs_skipped += 1
                         if outcome == "external_filled":
@@ -2858,6 +2863,8 @@ class NaukriAgent:
                         self.low_match_skipped += 1
                     elif outcome == "naukri_apply_error":
                         self.naukri_apply_errors += 1
+                except HeadlessReviewRequired:
+                    raise
                 except asyncio.TimeoutError:
                     print(
                         "  JOB TIMEOUT: this job exceeded 120 seconds. "
