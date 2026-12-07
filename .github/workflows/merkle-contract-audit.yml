@@ -17,16 +17,26 @@ jobs:
           token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
           path: private-data
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: 58ec8ed48a358cc3ddf6d7c4ca85a3528886ece0
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: candidate-engine
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install cryptography pymupdf
+      - run: pip install cryptography pymupdf python-dotenv
+      - run: python candidate-engine/runner/prepare_engine.py /tmp/candidate-engine
       - name: Compare exact saved resume metadata to final action guard
         env:
           CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
         run: |
           python - <<'PY'
-          import io,os,json,re,zipfile,hashlib
+          import io,os,json,re,zipfile,hashlib,ast,sys
+          sys.path.insert(0,'/tmp/candidate-engine')
+          import resume_tailer
           import pymupdf
           from pathlib import Path,PurePosixPath
           from cryptography.fernet import Fernet
@@ -72,6 +82,28 @@ jobs:
                           report=json.loads(z.read(rp))
                           flags=report.get('authenticity_flags',[])
                           print('FLAG_CATEGORIES',json.dumps({'total':len(flags),'not_added_advisories':sum(x.get('classification')=='authenticity_risk' and x.get('action')=='do_not_auto_add; confirm genuine experience before adding' for x in flags),'phrase_overlap':sum('overlap' in x for x in flags),'other':sum(x.get('classification')!='authenticity_risk' and 'overlap' not in x for x in flags)}))
+                          module=ast.parse(Path(resume_tailer.__file__).read_text())
+                          fn=next(n for n in ast.walk(module) if isinstance(n,ast.FunctionDef) and n.name=='tailor')
+                          start=next(i for i,n in enumerate(fn.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='authenticity_flags' for t in n.targets))
+                          stop=next(i for i in range(start+1,len(fn.body)) if isinstance(fn.body[i],ast.Assign) and any(isinstance(t,ast.Name) and t.id=='report' for t in n.targets))
+                          jd_files=[x for x in names if x.endswith('.career-verified-jd.txt') or x==folder+'/job_description.txt']
+                          import urllib.request
+                          with urllib.request.urlopen('https://api.lever.co/v0/postings/merklescience/'+posting,timeout=20) as response:job=json.load(response)
+                          jd_candidates=[str(job.get('descriptionPlain') or ''),str(job.get('descriptionPlain') or '')+'\n'+str(job.get('salaryDescriptionPlain') or ''),str(job.get('descriptionPlain') or '').strip()]
+                          for jf in jd_files:jd_candidates.append(z.read(jf).decode())
+                          jd=next((j for j in jd_candidates if digest(j.encode())==m.get('jd_sha256')),None)
+                          if jd is None:
+                              # The old exact JD may be unavailable: replay saved match decisions
+                              # and report separately that a live phrase audit was not performed.
+                              class SavedScan:
+                                  def _authenticity_scan(self,template,jd):return [x for x in flags if 'overlap' in x]
+                              obj=SavedScan()
+                          else:obj=resume_tailer.ATSAuthenticResumeTailor.__new__(resume_tailer.ATSAuthenticResumeTailor)
+                          ns=dict(self=obj,tailored=z.read(folder+'/resume.tex').decode(),jd_text=jd or '',report_rows=report['matched_keywords'],gap_classifications=report['gap_classifications'],norm=resume_tailer.norm)
+                          exec(compile(ast.fix_missing_locations(ast.Module(body=fn.body[start:stop],type_ignores=[])),'<actual-contract>','exec'),ns)
+                          print('PATCHED_MERKLE_REPLAY',json.dumps({'exact_jd_hash_matched':jd is not None,'old_flags':len(flags),'new_flags':len(ns['authenticity_flags']),'old_report_gap_count':len(report['gap_classifications'])}))
+                          assert len(ns['authenticity_flags'])==0, 'actual saved match decisions still violate contract'
+
                   print('MATCHING_METADATA',hits)
                   break
           else:raise SystemExit('Exact diagnostic unavailable')
