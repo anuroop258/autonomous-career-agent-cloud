@@ -67,6 +67,11 @@ jobs:
                       if pdf in names:
                           with pymupdf.open(stream=z.read(pdf),filetype='pdf') as doc:md.update(pdf_pages=len(doc),pdf_encrypted=doc.needs_pass)
                       print('RESUME_CONTRACT',json.dumps(md))
+                      rp=folder+'/tailoring_report.json'
+                      if rp in names:
+                          report=json.loads(z.read(rp))
+                          flags=report.get('authenticity_flags',[])
+                          print('FLAG_CATEGORIES',json.dumps({'total':len(flags),'not_added_advisories':sum(x.get('classification')=='authenticity_risk' and x.get('action')=='do_not_auto_add; confirm genuine experience before adding' for x in flags),'phrase_overlap':sum('overlap' in x for x in flags),'other':sum(x.get('classification')!='authenticity_risk' and 'overlap' not in x for x in flags)}))
                   print('MATCHING_METADATA',hits)
                   break
           else:raise SystemExit('Exact diagnostic unavailable')
