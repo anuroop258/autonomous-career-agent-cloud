@@ -158,3 +158,5 @@ test('configuration classification cannot override a reserved or confirmed submi
   assert.equal(r.body.state,state==='CONFIRMED'?'BLOCKED':'UNKNOWN_OUTCOME');
  }
 });
+
+ test('structured CDP failure after launch does not create unknown outcome',async()=>{const f=fixture();await f.call('owner',{action:'enqueue',job:f.job});const c=(await f.call('worker',{action:'claim',worker:'one'})).body.task;const x={task_id:c.task_id,lease:c.lease};await f.call('worker',{action:'begin',...x});const result=await f.call('worker',{action:'finish',...x,outcome:'CDP_UNAVAILABLE'});assert.equal(result.body.state,'BLOCKED');assert.equal(result.body.outcome,'CDP_UNAVAILABLE');});
