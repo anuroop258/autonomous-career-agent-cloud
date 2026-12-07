@@ -28,7 +28,7 @@ jobs:
           assert d.get('ready') and isinstance(d.get('selection_exclusions'),list)
           rows=d['selection_exclusions']
           print('LEDGER_ROWS',len(rows))
-          candidates=[('greenhouse','alphagrepsecurities','7266949002')]
+          candidates=[('lever','hevodata','6cbbe304-e065-4711-bf3e-756795d2bc2a'),('lever','hevodata','993a3ed3-3014-432f-b0f4-28d300d58d9a'),('lever','hevodata','21fbe701-e71b-4f45-b865-a497a62a6482'),('ashby','Vultr','15c3f058-d541-4e4a-96f0-f7ab09f68ef2'),('ashby','Ontic','c4f5bf21-d5a9-488c-9638-631bd58de471')]
           for p,b,i in candidates:
               seen=any(i in str(x.get(k,'' )).lower() for x in rows for k in ('job_key','job_url','target_url'))
               try:
