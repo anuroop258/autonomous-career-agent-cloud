@@ -1,0 +1,30 @@
+name: Exact Wayground navigation evidence
+on:
+  pull_request:
+    paths: ['.github/workflows/wayground-scope-audit.yml','tools/audit_wayground_scope.py']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/wayground-initial-scope-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install cryptography
+      - name: Read exact navigation evidence, no personal values
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: python tools/audit_wayground_scope.py
