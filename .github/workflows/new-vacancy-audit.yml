@@ -1,0 +1,44 @@
+name: Read-only new vacancy check
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/new-vacancy-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.head_ref == 'audit/new-eligible-vacancy-dec07' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Compare verified public listings with existing selection exclusions
+        env:
+          CLOUD_CONTROL_API_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(url,key=None):
+              h={'User-Agent':'CareerAgent-read-only-audit'}
+              if key:h['X-API-Key']=key
+              with opener.open(urllib.request.Request(url,headers=h),timeout=20) as r:return json.load(r)
+          d=get('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?selection=1',os.environ['CLOUD_CONTROL_API_KEY'])
+          assert d.get('ready') and isinstance(d.get('selection_exclusions'),list)
+          rows=d['selection_exclusions']
+          print('LEDGER_ROWS',len(rows))
+          candidates=[('lever','merklescience','e663b69b-264a-4bd7-b04d-fb3c0a824a28'),('lever','jobtwine','582a153b-575c-495c-8897-31b9d8a62bdb'),('ashby','sugarai','7bffd60c-33af-4d98-bea3-cb92fa65d6c5'),('ashby','aiprise','4994f7fc-b974-420f-9823-32d6c493f5c2'),('ashby','sarvam','0a5bf81d-3370-47e6-88f4-14aa5102ba72'),('lever','portcast','f18cc64e-c34a-416c-b213-62a39906260e')]
+          for p,b,i in candidates:
+              seen=any(i in str(x.get(k,'' )).lower() for x in rows for k in ('job_key','job_url','target_url'))
+              try:
+                  if p=='lever':
+                      jobs=get('https://api.lever.co/v0/postings/'+b+'?mode=json')
+                      matches=[x for x in jobs if x.get('id')==i]
+                      for x in matches:print('CANDIDATE',json.dumps({'seen':seen,'title':x.get('text'),'location':x.get('categories',{}).get('location'),'description_length':len(x.get('descriptionPlain') or '')+len(x.get('salaryDescriptionPlain') or ''),'url':x.get('applyUrl')}))
+                  else:
+                      jobs=get('https://api.ashbyhq.com/posting-api/job-board/'+b)['jobs']
+                      for x in jobs:
+                          if i in str(x.get('jobUrl')):print('CANDIDATE',json.dumps({'seen':seen,'listed':x.get('isListed'),'title':x.get('title'),'location':x.get('location'),'description_length':len(x.get('descriptionPlain') or ''),'url':x.get('applyUrl')}))
+              except (urllib.error.URLError,ValueError,KeyError) as e:print('BOARD_UNAVAILABLE',b,type(e).__name__)
+          PY
