@@ -306,7 +306,7 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
  if dispatch_id and (code==202 or code in (502,503,504,524)):
   from urllib.parse import urlencode
   poll_url=ORIGIN+'/api/worker/event-runtime?'+urlencode({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']})
-  deadline=time.monotonic()+230
+  deadline=time.monotonic()+340
   while time.monotonic()<deadline:
    time.sleep(3)
    try:code,result=api(poll_url,token=control,control=True)

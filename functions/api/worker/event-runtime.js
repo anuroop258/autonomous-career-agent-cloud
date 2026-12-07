@@ -92,15 +92,25 @@ async function pollDispatch(env,query){
  if(!row)return reply({detail:'Scoped dispatch unavailable'},409);
  const r=await fetch(runtime(env)+'/execute-result/'+dispatch,{redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY}});
  if(r.status===202)return reply({status:'RUNNING'},202);
- if(!r.ok)return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically',upstream_status:r.status},502);
+ if(!r.ok){
+  let diagnostic={};try{const d=await r.json();if(d?.error_type==='TimeoutError'){diagnostic.worker_error_type='TimeoutError';if(typeof d.worker_stage==='string'&&/^(initializing|restoring_private_state|private_file_preflight|loading_original_worker|claiming_task|checking_history|independent_verification|starting_browser|original_fill_worker|waiting_for_human|resuming_original_tab|capturing_browser_session|measuring_resources|stopping_browser_before_snapshot|encrypting_private_state|returning_result|final_form_check|reserving_intent|click_authorization|final_recheck|submit_click|employer_response|receipt_persistence|receipt_acknowledgement|receipt_confirmed|unavailable)$/.test(d.worker_stage))diagnostic.worker_stage=d.worker_stage;}}catch{}
+  return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically',upstream_status:r.status,...diagnostic},502);
+ }
  const result=await r.json();
  if(typeof result.dispatch_submission_enabled!=='boolean')return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);
  return await providerResult(env,result,result.dispatch_submission_enabled);
+}
+async function timeoutAudit(env,dispatch){
+ if(!/^[a-f0-9-]{36}$/.test(dispatch||''))return reply({detail:'Invalid dispatch scope'},400);
+ const row=await env.DB.prepare("SELECT d.dispatch_id,d.workflow_run_id,d.state AS dispatch_state,t.task_id,t.state AS task_state,t.outcome,t.lease_until,t.launch_started, i.state AS intent_state,CASE WHEN i.armed_at IS NULL THEN 0 ELSE 1 END AS click_authorized,CASE WHEN i.state='CONFIRMED' THEN 1 ELSE 0 END AS receipt_confirmed FROM event_continuous_dispatch d JOIN event_application_tasks t ON t.task_id=d.task_id LEFT JOIN event_submission_intents i ON i.task_id=t.task_id WHERE d.dispatch_id=?").bind(dispatch).first();
+ if(!row)return reply({detail:'Exact dispatch not found'},404);
+ return reply({mode:'read_only_timeout_audit',applications_enabled:false,record:row});
 }
 export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
   const query=new URL(request?.url||'https://autonomous-career-agent-cloud.pages.dev');
+  if(query.searchParams.has('timeout_audit'))return await timeoutAudit(env,query.searchParams.get('timeout_audit'));
   if(query.searchParams.has('dispatch_id'))return await pollDispatch(env,query);
   if(query.searchParams.get('dispatch_audit')==='1'){
    const diagnostic=await dispatchDiagnostics(env);
