@@ -18,9 +18,11 @@ jobs:
           python - <<'PY'
           import json, os, urllib.request, urllib.error
           url = 'https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?dispatch_audit=1'
-          req=urllib.request.Request(url, headers={'X-Integration-Key':os.environ['CLOUD_CONTROL_API_KEY'], 'User-Agent':'CareerAgent-read-only-audit'})
+          req=urllib.request.Request(url, headers={'X-API-Key':os.environ['CLOUD_CONTROL_API_KEY'], 'User-Agent':'CareerAgent-read-only-audit'})
           try:
-              with urllib.request.urlopen(req, timeout=20) as r:
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*a,**k): return None
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as r:
                   d=json.load(r).get('diagnostic', {})
               counts={k:v for k,v in d.get('counts',{}).items() if type(v) is int}
               reasons=[x for x in d.get('reasons',[]) if isinstance(x,str) and x.isupper() and len(x)<80]
