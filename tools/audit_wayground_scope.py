@@ -8,7 +8,7 @@ def classify(url):
     try:
         u=urlsplit(url)
         if url=='about:blank':return {'kind':'blank'}
-        if u.scheme!='https':return {'kind':'non_https'}
+        if u.scheme!='https':return {'kind':'non_https','scheme':u.scheme if u.scheme in ('chrome-error','chrome','http','about','data','blob') else 'other','chrome_error_page':u.scheme=='chrome-error' and u.hostname=='chromewebdata'}
         if u.hostname!='jobs.lever.co':return {'kind':'other_host'}
         parts=u.path.strip('/').split('/')
         return {'kind':'lever','expected_posting':len(parts)>=2 and parts[1].lower()==EXPECTED,
@@ -30,6 +30,9 @@ def main():
             for label,pat in [('final_tab',r'APPLICATION TAB LEFT OPEN:\s*(\S+)'),('opened_new_tab',r'Apply opened a new tab; continuing there:\s*(\S+)'),('active_tab',r'Continuing on the tab the agent filled:\s*(\S+)')]:
                 for match in re.findall(pat,raw):out['navigation'].append({'stage':label,**classify(match)})
             out['known_posting_mentions']=sum(EXPECTED in x for x in raw.splitlines())
+            out['navigation_errors']=sorted(set(re.findall(r'\b(?:net::)?ERR_[A-Z0-9_]{3,60}\b',raw)))[:15]
+            out['navigation_timeout']=bool(re.search(r'Page.goto: Timeout|Navigation timeout|Timeout.*exceeded',raw,re.I))
+            out['goto_markers']={x:raw.count(x) for x in ('Page.goto','net::','navigation failed','Navigation failed','about:blank','chrome-error://chromewebdata/','ERR_HTTP_RESPONSE_CODE_FAILURE','ERR_ABORTED','ERR_NAME_NOT_RESOLVED') if x in raw}
             if 'COMPANY SITE RESULT' in raw:
                 try:
                     obj,_=json.JSONDecoder().raw_decode(raw.split('COMPANY SITE RESULT',1)[1].lstrip('=\r\n '))
