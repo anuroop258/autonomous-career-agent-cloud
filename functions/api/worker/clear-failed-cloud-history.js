@@ -16,7 +16,7 @@ const guard=`NOT EXISTS(SELECT 1 FROM event_automation_control WHERE enabled=1)
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='CLAIMED' AND (task_id<>'${TASK}' OR lease_until IS NULL OR lease_until>?))
  AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE state='RESERVED')
- AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') AND NOT(dispatch_id='${DISPATCH}' AND task_id='${TASK}' AND workflow_run_id='47827985049' AND state='blocked'))`;
+ AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked') AND NOT(coalesce(dispatch_id,'')='${DISPATCH}' AND coalesce(task_id,'')='${TASK}' AND coalesce(workflow_run_id,'')='47827985049' AND state='blocked'))`;
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store, private'}});
 export async function clearFailed(db,t){
  const row=await db.prepare("SELECT CASE WHEN "+guard+" THEN 1 ELSE 0 END AS ready").bind(t).first();
