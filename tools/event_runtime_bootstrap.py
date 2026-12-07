@@ -246,7 +246,7 @@ def preserve_state_conflict(repo,token,result,updated):
    raise RuntimeError('Encrypted conflict evidence persistence unconfirmed; do not rerun task')
  print('NEWER_STATE_PRESERVED_CONFLICT_COPY',code)
 
-HUMAN_REQUIRED_OUTCOMES=frozenset(('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK'))
+HUMAN_REQUIRED_OUTCOMES=frozenset(('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','QUESTION_UNRESOLVED'))
 # Exact terminal state/outcome combinations from event_delivery_preview.js.
 # Intentionally exclude TIMEOUT, FAILED, ambiguous navigation, uncertain
 # submission and any unrecognized outcomes. Those need reconciliation.
