@@ -60,7 +60,15 @@ export async function nativeTask(env,id){
 }
 export async function nativeCallback(env,b){
  const task=await nativeTask(env,b.task_id);if(!task)return reply({detail:'Native task not found'},404);
- if(b.action==='check')return reply({allowed:task.status==='running'&&!task.stop_requested,max_jobs:task.max_jobs});
+ if(b.action==='check'){
+ const n=await env.DB.prepare("SELECT COUNT(*) AS n FROM native_naukri_intents WHERE task_id=? AND state='CONFIRMED'").bind(task.task_id).first();
+ return reply({allowed:task.status==='running'&&!task.stop_requested,max_jobs:task.max_jobs,resume:String(task.error||'').startsWith('NATIVE_RESUME:'),confirmed:n?.n??0});
+ }
+ if(b.action==='pause'||b.action==='resume_consumed'){
+ if(!['LOGIN_REQUIRED','HUMAN_VERIFICATION_REQUIRED','QUESTION_UNRESOLVED'].includes(b.reason))return reply({detail:'Invalid pause reason'},400);
+ const r=await env.DB.prepare("UPDATE tasks SET error=?,updated_at=? WHERE task_id=? AND status='running' AND stop_requested=0 AND (?='pause' OR error=?) RETURNING task_id").bind(b.action==='pause'?'NATIVE_PAUSE:'+b.reason:null,now(),task.task_id,b.action,'NATIVE_RESUME:'+b.reason).first();
+ return reply(b.action==='pause'?{paused:!!r}:{resumed:!!r});
+ }
  if(b.action==='reserve'){
  const id=jobIdentity(b.url);if(!id||task.status!=='running'||task.stop_requested)return reply({authorized:false});
  const t=now(),r=await env.DB.prepare(reserveIntentSql).bind(id,b.url,task.task_id,t,t,task.task_id,marker).first();
