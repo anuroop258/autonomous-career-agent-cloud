@@ -251,7 +251,7 @@ HUMAN_REQUIRED_OUTCOMES=frozenset(('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQ
 # Intentionally exclude TIMEOUT, FAILED, ambiguous navigation, uncertain
 # submission and any unrecognized outcomes. Those need reconciliation.
 REVIEW_OUTCOMES=frozenset(('ATS_REVIEW_READY','ATS_REVIEW_REQUIRED','MANUAL_DISCLOSURES','RECOVERY_TAB_LOST'))
-KNOWN_NON_SUBMIT_FAILURES=frozenset(('FORM_ERROR','QUESTION_UNRESOLVED','FORM_NOT_READY','RESUME_TAILORING_REQUIRED','RESUME_REQUIRED','RESUME_UPLOAD_FAILED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','APPLY_BUTTON_NOT_FOUND','JOB_EXPIRED','ATS_PREVIEW_DISABLED','ATS_SUBMISSION_DISABLED','ATS_SCOPE_UNRESOLVED'))
+KNOWN_NON_SUBMIT_FAILURES=frozenset(('CDP_UNAVAILABLE','FORM_ERROR','QUESTION_UNRESOLVED','FORM_NOT_READY','RESUME_TAILORING_REQUIRED','RESUME_REQUIRED','RESUME_UPLOAD_FAILED','RESUME_UPLOAD_UNVERIFIED','VALIDATION_ERROR','APPLY_BUTTON_NOT_FOUND','JOB_EXPIRED','ATS_PREVIEW_DISABLED','ATS_SUBMISSION_DISABLED','ATS_SCOPE_UNRESOLVED'))
 
 def can_release_review_task(result,updated):
  # Release only after the caller has verified and persisted encrypted state.
@@ -297,7 +297,23 @@ def run(private_dir,workspace_id=None,dispatch_id=None,job_url=None):
   status='manual_source_unavailable' if stats.get('boards_failed',0) else 'manual_target_not_eligible' if job_url else 'no_eligible_vacancy'
   print('NO_INDEPENDENTLY_VERIFIED_ELIGIBLE_ACTIVE_TARGET',status);visible_result(workspace_id,status,required=bool(workspace_id));return 0 if workspace_id else 2
  if candidate:print('MANUAL_VERIFIED_VACANCY',json.dumps({k:candidate[k] for k in ('title','company','job_url')},sort_keys=True))
- code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
+ # Do not repeat a start request when its acknowledgement is lost.
+ try:
+  code,result=api(ORIGIN+'/api/worker/event-runtime','POST',{'operation':'fill_only','confirm_fill_only':True,'private_bundle':original.decode('ascii'),'bundle_key':key,'candidate':candidate,**({'workspace_id':workspace_id} if workspace_id else {}),**({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']} if dispatch_id else {})},token=control,control=True)
+ except (OSError,TimeoutError):
+  if not dispatch_id:raise
+  code,result=502,{}
+ if dispatch_id and (code==202 or code in (502,503,504,524)):
+  from urllib.parse import urlencode
+  poll_url=ORIGIN+'/api/worker/event-runtime?'+urlencode({'dispatch_id':dispatch_id,'workflow_run_id':os.environ['GITHUB_RUN_ID']})
+  deadline=time.monotonic()+230
+  while time.monotonic()<deadline:
+   time.sleep(3)
+   try:code,result=api(poll_url,token=control,control=True)
+   except (OSError,TimeoutError):continue
+   if code==200:break
+   if code not in (202,502,503,504,524):break
+
  # Never print the encrypted packet, decryption key, session state or raw responses.
  print('BOUNDED_FILL_RESULT',code,json.dumps({k:result.get(k) for k in ('status','outcome','task_id','applications_enabled','elapsed_seconds','sampled_process_tree_rss_mb','capture_warnings','engine_error_types','upstream_status','upstream_edge_fallback','upstream_failure_class','worker_error_type','worker_stage','worker_http_status','verification_diagnostic')},sort_keys=True))
  if code==200:
