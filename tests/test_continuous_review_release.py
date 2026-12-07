@@ -33,6 +33,12 @@ class ReviewRelease(unittest.TestCase):
    for change in ({'status':'UNKNOWN_OUTCOME'},{'applications_submitted':None},{'applications_submitted':1}):
     self.assertFalse(can_release_review_task({**r,**change},'persisted-state'))
    self.assertFalse(can_release_review_task(r,None))
+ def test_known_ats_scope_failure_does_not_stop_other_vacancies(self):
+  r={'status':'BLOCKED','outcome':'ATS_SCOPE_UNRESOLVED','applications_submitted':0}
+  self.assertTrue(can_release_review_task(r,'verified-state'))
+  self.assertFalse(can_release_review_task(r,None))
+  for change in ({'outcome':'SUBMISSION_UNCERTAIN'},{'status':'UNKNOWN_OUTCOME'},{'applications_submitted':None},{'applications_submitted':1},{'capture_warnings':['SNAPSHOT_INCOMPLETE_write_IOError']}):
+   self.assertFalse(can_release_review_task({**r,**change},'verified-state'))
  def test_wrong_terminal_pair_or_uncertain_failure_still_fenced(self):
   for status,outcome in [('BLOCKED','CAPTCHA_REQUIRED'),('ACTION_REQUIRED','QUESTION_UNRESOLVED'),('BLOCKED','TIMEOUT'),('BLOCKED','FAILED'),('BLOCKED','SUBMISSION_UNCERTAIN'),('BLOCKED','UNEXPECTED_SUBMISSION'),('BLOCKED','ATS_NAVIGATION_AMBIGUOUS'),('STATE_PERSISTENCE_INCOMPLETE','RESUME_TAILORING_REQUIRED')]:
    self.assertFalse(can_release_review_task({'status':status,'outcome':outcome,'applications_submitted':0},'verified-state'))
