@@ -166,3 +166,22 @@ test('reviewed Karya recovery rejects changed revision, any intent, live workflo
   assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'blocked');
  }
 });
+
+
+import {clearFailed} from '../functions/api/worker/clear-failed-cloud-history.js';
+test('clear only unsubmitted historical cloud jobs and preserve submission intent',async()=>{
+ const f=fixture();
+ f.db.exec("UPDATE event_automation_control SET enabled=0; UPDATE event_continuous_dispatch SET state='finished';");
+ const stamp=1796648000;
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,outcome,created_at,updated_at,origin) VALUES('clear','clear',?,'hash','ACTION_REQUIRED','QUESTION_UNRESOLVED',?,?,'manual')").run(JSON.stringify({job_url:newUrl,target_url:newUrl}),stamp,stamp);
+ f.db.prepare("INSERT INTO event_application_receipts VALUES('owner_url','clear','clear','hash')").run();
+ f.db.prepare("INSERT INTO event_attempt_history(task_id,attempt,state,outcome,recorded_at) VALUES('clear',1,'ACTION_REQUIRED','QUESTION_UNRESOLVED',?)").run(stamp);
+ const result=await clearFailed(f.env.DB,f.t);assert.equal(result.cleared,1);assert.equal(result.remaining_eligible,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_submission_intents").get().n,1);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_application_tasks WHERE task_id='clear'").get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_attempt_history WHERE task_id='clear'").get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_application_receipts WHERE job_key='clear'").get().n,0);
+});
+test('cleanup refuses active automation',async()=>{
+ const f=fixture();assert.deepEqual(await clearFailed(f.env.DB,f.t),{blocked:true});
+});

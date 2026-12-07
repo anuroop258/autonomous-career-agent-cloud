@@ -1,0 +1,36 @@
+name: Clear old failed cloud execution history
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/clear-failed-cloud-history.yml']
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Clear old unsubmitted execution history only
+        env:
+          KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/clear-failed-cloud-history'
+          req=urllib.request.Request(url,data=json.dumps({'confirm':'CLEAR_FAILED_CLOUD_EXECUTIONS_20261207'}).encode(),headers={'X-API-Key':os.environ['KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-reviewed-recovery'})
+          for _ in range(24):
+              try:
+                  with opener.open(req,timeout=25) as r:d=json.loads(r.read(200000))
+                  assert isinstance(d.get('cleared'),int) and d['remaining_eligible']==0
+                  print('CLEANUP_VERIFIED',json.dumps(d,sort_keys=True))
+                  break
+              except urllib.error.HTTPError as e:
+                  print('CLEANUP_HTTP',e.code)
+                  if e.code in (401,403,409,503):raise SystemExit('Cleanup blocked; no automatic application execution')
+                  if e.code not in (404,405,502,504):raise
+              time.sleep(8)
+          else:raise SystemExit('Cleanup endpoint not deployed')
+          PY
