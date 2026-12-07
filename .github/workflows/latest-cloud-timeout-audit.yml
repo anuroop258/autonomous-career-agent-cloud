@@ -1,0 +1,34 @@
+name: Read-only latest cloud timeout audit
+on:
+  push:
+    branches: ['diagnostics/cloud-timeout-47827985049']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read latest task and dispatch states only
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          for mode in ('audit','dispatch_audit'):
+              req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?'+mode+'=1',headers={'X-API-Key':os.environ['CONTROL_KEY'],'User-Agent':'CareerAgent-reconciliation'})
+              try:
+                  with opener.open(req,timeout=50) as r:
+                      d=json.loads(r.read(200000))
+                  assert d.get('applications_enabled') is False
+                  if mode=='audit':
+                      print('LATEST_TASKS',json.dumps([{k:x.get(k) for k in ('task_id','state','outcome','attempt','launch_started','lease_until','updated_at','title','company','target_url')} for x in d.get('tasks',[])[:5]]))
+                      print('ATTEMPT_HISTORY',json.dumps(d.get('attempt_history',[])[:10]))
+                  else:print('DISPATCH_DIAGNOSTICS',json.dumps(d.get('diagnostic')))
+              except urllib.error.HTTPError as e:
+                  print('READ_ONLY_HTTP',mode,e.code)
+                  raise SystemExit(1)
+          PY
