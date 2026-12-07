@@ -1,0 +1,48 @@
+name: Exact Merkle resume failure evidence
+on:
+  pull_request:
+    paths: ['.github/workflows/merkle-resume-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.head_ref == 'audit/merkle-resume-dec07' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: main
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install cryptography
+      - name: Classify exact encrypted diagnostic without private output
+        env:
+          CAREER_AGENT_PRIVATE_BUNDLE_KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+        run: |
+          python - <<'PY'
+          import io,os,json,re,zipfile
+          from pathlib import Path
+          from cryptography.fernet import Fernet
+          task='2f78a238-8bd4-4ac7-beb5-ea460c8ff0d8'
+          key=Fernet(os.environ['CAREER_AGENT_PRIVATE_BUNDLE_KEY'].encode())
+          root=Path('private-data')
+          for p in (root/'state-conflicts'/(task+'.enc'),root/'career-agent-private.enc'):
+              if not p.is_file():continue
+              with zipfile.ZipFile(io.BytesIO(key.decrypt(p.read_bytes()))) as z:
+                  n='cloud_private/diagnostics/'+task+'.enc'
+                  if n not in z.namelist():continue
+                  raw=key.decrypt(z.read(n)).decode('utf-8','replace')
+                  patterns={'fontawesome_missing':r"fontawesome5\.sty.*not found",'lmodern_missing':r"lmodern\.sty.*not found",'latex_missing_package':r"LaTeX Error: File .* not found",'latex_fatal':r"Fatal error occurred|Emergency stop|Undefined control sequence",'gemini_rate_limit':r"RESOURCE_EXHAUSTED|\b429\b|rate.limit",'gemini_auth':r"API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED|API key not valid",'gemini_model':r"model.*not found|model.*not supported|NOT_FOUND",'gemini_unavailable':r"\b503\b|UNAVAILABLE|overloaded",'timeout':r"timed?\s*out|TimeoutError|DEADLINE_EXCEEDED",'no_api_key':r"no.*(?:Gemini|API) key|(?:Gemini|API) key.*(?:missing|not set|not configured)",'missing_master':r"master.*(?:missing|not found|does not exist)",'authenticity':r"authenticity|fabricat|unsupported claims",'page_count':r"page count|one.page|single.page|2 pages",'compile_failed':r"compil.*fail|pdflatex.*error",'json_error':r"JSONDecodeError|invalid JSON|JSON parsing",'generic_fallback':r"generic resume will NOT be used",'tailor_required':r"RESUME_TAILORING_REQUIRED",'cache_hit':r"RESUME CACHE HIT",'tailored_used':r"RESUME USED \(job-tailored\)",'fallback':r"fallback|falling back"}
+                  out={k:len(re.findall(v,raw,re.I)) for k,v in patterns.items()}
+                  out['missing_tex_packages']=sorted(set(re.findall(r"File [\x60'\"]([A-Za-z0-9_.-]{1,64}\.sty)[\x60'\"] not found",raw)))[:12]
+                  out['safe_exception_types']=sorted(set(re.findall(r"\b(?:[A-Za-z]{1,30}Error|TimeoutExpired)\b",raw)))[:15]
+                  out['diagnostic_chars']=len(raw)
+                  print('RESUME_FAILURE_EVIDENCE',json.dumps(out));break
+          else:raise SystemExit('Exact encrypted diagnostic unavailable')
+          PY
