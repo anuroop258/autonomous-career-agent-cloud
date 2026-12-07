@@ -90,7 +90,12 @@ jobs:
                           import urllib.request
                           with urllib.request.urlopen('https://api.lever.co/v0/postings/merklescience/'+posting,timeout=20) as response:job=json.load(response)
                           jd_candidates=[str(job.get('descriptionPlain') or ''),str(job.get('descriptionPlain') or '')+'\n'+str(job.get('salaryDescriptionPlain') or ''),str(job.get('descriptionPlain') or '').strip()]
+                          from tools.official_job_discovery import lever_description,parse
+                          jd_candidates.extend([lever_description(job),lever_description(job).strip()])
+                          rows=parse('lever','merklescience','Merkle Science',[job],{'jobs.lever.co'})
+                          jd_candidates.extend(r['description'] for r in rows)
                           for jf in jd_files:jd_candidates.append(z.read(jf).decode())
+                          jd_candidates.extend([x.strip() for x in jd_candidates])
                           jd=next((j for j in jd_candidates if digest(j.encode())==m.get('jd_sha256')),None)
                           if jd is None:
                               # The old exact JD may be unavailable: replay saved match decisions
