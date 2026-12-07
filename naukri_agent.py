@@ -857,12 +857,10 @@ class NaukriAgent:
                 if self.dry_run:
                     status = "native_preview_eligible"
                     return status
-                if await self.native_submit_guard(url, title, company, match) is not True:
-                    status = "native_authorization_denied"
+                clicked = await self.click_native_apply_once(page, url, title, company, match)
+                if not clicked and not self.native_attempt_armed:
+                    status = "native_apply_not_authorized"
                     return status
-                self.native_attempt_armed = True
-                leave_page_open = True
-                clicked = await self.click_native_apply_once(page)
             else:
                 clicked = await self.click_apply_for_current_job(page)
             if not clicked:
@@ -1030,7 +1028,10 @@ class NaukriAgent:
             return status
         finally:
             self.current_resume_path = None
-            if status not in ("native_preview_eligible", "native_authorization_denied"):
+            if self.native_only and self.native_attempt_armed and status == "not_applied":
+                status = "native_submission_uncertain"
+                leave_page_open = True
+            if status not in ("native_preview_eligible", "native_apply_not_authorized"):
                 await self.record_result(url, title, status, company=company, description=body, match=match)
             try:
                 if not leave_page_open and not page.is_closed():
@@ -1482,9 +1483,9 @@ class NaukriAgent:
             pass
         return False
 
-    async def click_native_apply_once(self, page):
+    async def click_native_apply_once(self, page, url, title, company, match):
         """Strict native mode: one unambiguous native Apply control, one click."""
-        if not self.native_attempt_armed or not self.native_host(page.url):
+        if not self.native_only or self.dry_run or self.native_attempt_armed or not self.native_host(page.url) or not self.native_host(url):
             return False
         names = re.compile(r"^(apply|apply now|apply for this job|easy apply|quick apply)$", re.I)
         controls = page.get_by_role("button", name=names).or_(page.get_by_role("link", name=names))
@@ -1504,6 +1505,16 @@ class NaukriAgent:
             return False
         element = candidates[0]
         await element.scroll_into_view_if_needed()
+        # An acknowledgement may be lost after a durable reservation. Treat that
+        # as unresolved and do not permit another job to start automatically.
+        self.native_attempt_armed = True
+        try:
+            authorized = await self.native_submit_guard(url, title, company, match)
+        except Exception:
+            raise
+        if authorized is not True:
+            self.native_attempt_armed = False
+            return False
         await element.click(timeout=10000)
         return True
 
@@ -2831,6 +2842,9 @@ class NaukriAgent:
         return None
 
     async def run_with_context(self, context, search_url):
+        if self.native_only and (self.native_halt_reason or not self.native_host(search_url)
+                                 or self.native_jobs_found >= self.target_native_applications):
+            return
         # SEARCH-CONTROLLER OWNERSHIP CONTRACT:
         # Never assume the last Chrome tab belongs to this agent. With a real
         # browser the user may have unrelated Naukri, Gmail, company, or other
