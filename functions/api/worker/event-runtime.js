@@ -78,10 +78,30 @@ export async function runApify(env,packet){
  let ciphertext=null;if(state.ok){ciphertext=await state.text();if(ciphertext.length>8000000)throw Error('state limit');}else if(state.status!==404)throw Error('private state unavailable');
  return reply({...rows[0],...evidence(),private_bundle:ciphertext});
 }
+async function providerResult(env,result,submissionEnabled){
+  // Preserve encrypted evidence even for an uncertain engine result; never auto-retry it.
+  const receipt=submissionEnabled&&result.applications_submitted===1&&result.outcome==='SUBMITTED'&&result.status==='SUBMITTED'&&typeof result.task_id==='string'&&result.private_bundle?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND state='CONFIRMED'").bind(result.task_id).first():null;
+  const submitted=receipt?.state==='CONFIRMED';
+  const uncertain=result.applications_submitted!==0&&!submitted;
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+}
+async function pollDispatch(env,query){
+ const dispatch=query.searchParams.get('dispatch_id'),run=query.searchParams.get('workflow_run_id');
+ if(!/^[a-f0-9-]{36}$/.test(dispatch||'')||!/^\d{1,24}$/.test(run||''))return reply({detail:'Invalid dispatch scope'},400);
+ const row=await env.DB.prepare("SELECT dispatch_id FROM event_continuous_dispatch WHERE dispatch_id=? AND workflow_run_id=? AND state='invoking'").bind(dispatch,run).first();
+ if(!row)return reply({detail:'Scoped dispatch unavailable'},409);
+ const r=await fetch(runtime(env)+'/execute-result/'+dispatch,{redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY}});
+ if(r.status===202)return reply({status:'RUNNING'},202);
+ if(!r.ok)return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically',upstream_status:r.status},502);
+ const result=await r.json();
+ if(typeof result.dispatch_submission_enabled!=='boolean')return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);
+ return await providerResult(env,result,result.dispatch_submission_enabled);
+}
 export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
   const query=new URL(request?.url||'https://autonomous-career-agent-cloud.pages.dev');
+  if(query.searchParams.has('dispatch_id'))return await pollDispatch(env,query);
   if(query.searchParams.get('dispatch_audit')==='1'){
    const diagnostic=await dispatchDiagnostics(env);
    if(!diagnostic)return reply({detail:'Dispatch diagnostic unavailable'},503);
@@ -221,17 +241,18 @@ export async function onRequestPost({request,env}){
    history.results.push(...receipts.results);
   }
   const packet={...(submissionEnabled?{submission_enabled:true}:{}),operation:'fill_only',control_origin:'https://autonomous-career-agent-cloud.pages.dev',worker_key:env.EVENT_WORKER_KEY,private_bundle:body.private_bundle,bundle_key:body.bundle_key,history:history.results,...(body.workspace_id?{workspace_id:body.workspace_id}:{}),...(scoped?{claim_origin:reservation.scope,...(reservation.scope==='manual'?{claim_task_id:reservation.task_id,...(parkedResume?{resume_parked:true}:{})}:{})}:{})};
+  // Scoped workflows use one accepted launch followed by separate result reads.
+  if(scoped){
+   const accepted=await fetch(origin+'/execute-start',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json','X-Dispatch-Id':body.dispatch_id},body:JSON.stringify(packet)});
+   if(accepted.status===202)return reply({status:'RUNNING'},202);
+   return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically',upstream_status:accepted.status},502);
+  }
   const response=provider==='apify'?await runApify(env,packet):await fetch(origin+'/execute',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(180000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(packet)});
   if(!response.ok){
    let diagnostic={};try{diagnostic=await response.json();}catch{}
    const safe=v=>typeof v==='string'&&/^[A-Za-z_]{1,80}$/.test(v)?v:null;
    return reply({status:'UNKNOWN_OUTCOME',detail:'Provider did not acknowledge a completed task; do not retry automatically',upstream_status:response.status,provider_run_id:runIdValid(diagnostic.provider_run_id)?diagnostic.provider_run_id:null,provider_run_status:safe(diagnostic.provider_run_status),provider_usage_total_usd:money(diagnostic.provider_usage_total_usd),upstream_edge_fallback:response.headers.get('x-railway-fallback')==='true',upstream_failure_class:diagnostic.message==='Application failed to respond'?'railway_edge_unreachable':null,worker_error_type:safe(diagnostic.error_type),worker_stage:safe(diagnostic.worker_stage),worker_http_status:Number.isInteger(diagnostic.worker_http_status)?diagnostic.worker_http_status:null},502);
   }
-  const result=await response.json();
-  // Preserve encrypted evidence even for an uncertain engine result; never auto-retry it.
-  const receipt=ledger&&submissionEnabled&&result.applications_submitted===1&&result.outcome==='SUBMITTED'&&result.status==='SUBMITTED'&&typeof result.task_id==='string'&&result.private_bundle?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND state='CONFIRMED'").bind(result.task_id).first():null;
-  const submitted=receipt?.state==='CONFIRMED';
-  const uncertain=result.applications_submitted!==0&&!submitted;
-  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  return await providerResult(env,await response.json(),Boolean(ledger&&submissionEnabled));
  }catch{return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);}
 }

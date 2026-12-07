@@ -115,3 +115,14 @@ test('review retry refuses unrelated, expired, unsafe, non-explicit or already a
  const g=reviewFixture();g.db.exec("INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES('original','job-1','ashby:example:1',1,'old-lease','permit',1,'RESERVED',1)");assert.equal(await g.run(),false);
  const h=reviewFixture();h.db.exec("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin) VALUES('other','other','{}','hash','QUEUED',1,1,'continuous')");assert.equal(await h.run(),false);
 });
+
+test('scoped poll reads one original dispatch and never invokes another browser',async(t)=>{
+ const dispatch='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',run='123';
+ const e=env();let allowed=true,reads=0;
+ e.DB={prepare(sql){return {bind(...args){assert.deepEqual(args,[dispatch,run]);return this},async first(){return allowed?{dispatch_id:dispatch}:null}}}};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{assert.equal(url,'https://fixture.up.railway.app/execute-result/'+dispatch);assert.notEqual(options.method,'POST');reads++;return reads===1?Response.json({status:'RUNNING'},{status:202}):Response.json({status:'BLOCKED',outcome:'CDP_UNAVAILABLE',applications_submitted:0,dispatch_submission_enabled:true,private_bundle:'encrypted-fixture'})});
+ const poll=()=>onRequestGet({env:e,request:new Request('https://site.example/api/worker/event-runtime?dispatch_id='+dispatch+'&workflow_run_id='+run)});
+ assert.equal((await poll()).status,202);
+ const completed=await poll();assert.equal(completed.status,200);const value=await completed.json();assert.equal(value.outcome,'CDP_UNAVAILABLE');assert.equal(value.private_bundle,'encrypted-fixture');
+ allowed=false;assert.equal((await poll()).status,409);assert.equal(reads,2);
+});
