@@ -233,3 +233,18 @@ test("unresolved-question partial form retention and encrypted draft are owner-o
  const task=(await(await f.call()).json()).tasks.find(t=>t.task_id===f.id);assert.equal(task.retained_browser.available,true);assert.equal(task.draft_available,true);
  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM event_submission_intents").get().n,0);
 });
+
+test('uncertain original browser can be inspected without resetting or resuming the application',async t=>{
+ const f=reviewFixture('UNKNOWN_OUTCOME','SUBMISSION_UNCERTAIN');
+ f.db.prepare('UPDATE event_application_tasks SET stop_requested=1 WHERE task_id=?').run(f.id);
+ const before=f.db.prepare('SELECT state,outcome,stop_requested,attempt,lease FROM event_application_tasks WHERE task_id=?').get(f.id);
+ const {onRequestPost:beat,readRetainedHealth}=await import('../functions/api/owner/retained-browser-status.js');
+ const request=new Request('https://example.test/api/owner/retained-browser-status',{method:'POST',headers:{Authorization:'Bearer '+f.env.RAILWAY_RUNNER_API_KEY},body:JSON.stringify({task_id:f.id,reason:'SUBMISSION_UNCERTAIN',verified:true,remaining:600})});
+ assert.equal((await beat({env:f.env,request})).status,200);
+ const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ assert.equal((await readRetainedHealth(db))[f.id].available,true);
+ t.mock.method(globalThis,'fetch',async()=>{throw Error('uncertain task must never dispatch or request resume')});
+ assert.equal((await f.call(f.body)).status,409);
+ assert.deepEqual(f.db.prepare('SELECT state,outcome,stop_requested,attempt,lease FROM event_application_tasks WHERE task_id=?').get(f.id),before);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM event_submission_intents').get().n,0);
+});
