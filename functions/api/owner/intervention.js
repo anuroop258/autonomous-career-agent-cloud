@@ -11,7 +11,13 @@ export async function onRequestPost({request,env}){
  if(!b||Object.keys(b).length!==1||typeof b.task_id!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(b.task_id))return reply({detail:'Invalid task'},400);
  try{
   const row=await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND ((state='CLAIMED' AND outcome LIKE 'HUMAN_PAUSE:%' AND lease_until>?) OR (state='ACTION_REQUIRED' AND outcome IN ('CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','QUESTION_UNRESOLVED','ATS_REVIEW_READY')) OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT') OR (state IN ('UNKNOWN_OUTCOME','BLOCKED') AND outcome='SUBMISSION_UNCERTAIN')) AND (stop_requested=0 OR outcome='SUBMISSION_UNCERTAIN') AND launch_started=1").bind(b.task_id,Math.floor(Date.now()/1000)).first();
-  if(!row)return reply({detail:'Live intervention window unavailable; no browser restarted'},409);
+  // The fallback is inspection-only; heartbeat is bound to a real owner-only
+  // original desktop, independently of the replay checkpoint.
+  if(!row){
+   let retained=null;
+   try{retained=await env.DB.prepare("SELECT t.task_id FROM event_application_tasks t JOIN retained_browser_health h ON h.task_id=t.task_id WHERE t.task_id=? AND h.reason='BROWSER_RECOVERY_REQUIRED' AND h.verified=1 AND h.last_seen>=? AND h.expires_at>? AND t.launch_started=1 AND (t.state IN ('ACTION_REQUIRED','DRY_RUN_READY','BLOCKED','UNKNOWN_OUTCOME','CANCELLED') OR (t.state='CLAIMED' AND t.lease_until<=?)) AND coalesce(t.outcome,'') NOT IN ('SUBMITTED','ALREADY_APPLIED')").bind(b.task_id,Math.floor(Date.now()/1000)-180,Math.floor(Date.now()/1000),Math.floor(Date.now()/1000)).first()}catch{}
+   if(!retained)return reply({detail:'Live intervention window unavailable; no browser restarted'},409);
+  }
   const r=await fetch(runner+'/workspace/intervention-ticket',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({task_id:b.task_id})});
   if(!r.ok)return reply({detail:r.status===409?'Original browser is already connected or verification window expired':'Original browser unavailable'},r.status===409?409:503);
   const data=await r.json(),u=new URL(data.url);

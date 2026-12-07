@@ -90,7 +90,7 @@ test("retained-browser heartbeat is scoped to existing challenged tasks and expi
  assert.equal((await call({...data,remaining:28801})).status,400);
  assert.equal((await call({...data,reason:"OTP_REQUIRED"})).status,409);
  assert.equal((await call(data)).status,200);
- const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ const db=f.env.DB;
  const row=(await readRetainedHealth(db))[id];assert.equal(row.available,true);
  assert.equal((await readRetainedHealth(db,row.last_seen+181))[id].available,false);
  assert.equal((await call({...data,verified:false})).status,200);
@@ -154,7 +154,7 @@ test("review-ready retained browser status remains bound to current task outcome
  const id="12345678-1234-1234-1234-123456789abc";
  f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started) VALUES(?,?,?,?,?,?,?,?,?,?)").run(id,"job","{}","hash","ACTION_REQUIRED",1,1,"manual","ATS_REVIEW_READY",1);
  const call=reason=>onRequestPost({env:f.env,request:new Request("https://example.test/api/owner/retained-browser-status",{method:"POST",headers:{Authorization:"Bearer "+f.env.RAILWAY_RUNNER_API_KEY},body:JSON.stringify({task_id:id,reason,verified:true,remaining:28800})})});
- const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ const db=f.env.DB;
  assert.equal((await call("ATS_REVIEW_READY")).status,200);
  assert.equal((await readRetainedHealth(db))[id].available,true);
  f.db.prepare("UPDATE event_application_tasks SET state='DRY_RUN_READY',outcome='READY_TO_SUBMIT' WHERE task_id=?").run(id);
@@ -241,7 +241,7 @@ test('uncertain original browser can be inspected without resetting or resuming 
  const {onRequestPost:beat,readRetainedHealth}=await import('../functions/api/owner/retained-browser-status.js');
  const request=new Request('https://example.test/api/owner/retained-browser-status',{method:'POST',headers:{Authorization:'Bearer '+f.env.RAILWAY_RUNNER_API_KEY},body:JSON.stringify({task_id:f.id,reason:'SUBMISSION_UNCERTAIN',verified:true,remaining:600})});
  assert.equal((await beat({env:f.env,request})).status,200);
- const db={prepare(sql){return{all:async()=>({success:true,results:f.db.prepare(sql).all()})}}};
+ const db=f.env.DB;
  assert.equal((await readRetainedHealth(db))[f.id].available,true);
  t.mock.method(globalThis,'fetch',async()=>{throw Error('uncertain task must never dispatch or request resume')});
  assert.equal((await f.call(f.body)).status,409);
