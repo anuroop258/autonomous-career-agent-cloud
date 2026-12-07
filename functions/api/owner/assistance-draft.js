@@ -1,7 +1,7 @@
 // Owner-only read of a bounded form draft. This is not a live browser checkpoint,
 // a submission authorization, or a mechanism to replay a CAPTCHA.
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer'}});
-const reasons=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','ATS_REVIEW_READY','READY_TO_SUBMIT']);
+const reasons=new Set(['CAPTCHA_REQUIRED','LOGIN_REQUIRED','AUTH_REQUIRED','OTP_REQUIRED','HUMAN_VERIFICATION_REQUIRED','AUTH_MANUAL_REQUIRED','HUMAN_VERIFICATION','SECURITY_CHECK','QUESTION_UNRESOLVED','ATS_REVIEW_READY','READY_TO_SUBMIT']);
 const schema="CREATE TABLE IF NOT EXISTS assistance_drafts (task_id TEXT PRIMARY KEY, lease TEXT NOT NULL, saved_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, nonce TEXT NOT NULL, ciphertext TEXT NOT NULL)";
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const eq=(a,b)=>{if(typeof a!=='string'||!a||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0};
