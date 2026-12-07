@@ -1,3 +1,4 @@
+import {nativeTask} from '../../_lib/native_naukri.js';
 import { findWorkflowRun, cancelWorkflowRun, terminalTaskStatus } from "../../_lib/github.js";
 
 const now = () => new Date().toISOString();
@@ -18,6 +19,9 @@ export async function onRequestPost({ request, env }) {
   const stamp = now();
   await env.DB.prepare("UPDATE tasks SET stop_requested=1,status='stopping',updated_at=? WHERE task_id=? AND status IN ('queued','running','stopping')").bind(stamp, taskId).run();
 
+  // Railway native work is detached from Actions. Cancel only through the
+  // durable stop flag; the workflow must persist the original terminal result.
+  if(await nativeTask(env,taskId))return Response.json({ok:true,task_id:taskId,status:'stopping'},{status:202});
   let runId = row.github_run_id ? String(row.github_run_id) : "";
   let run = null;
   try {
