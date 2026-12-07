@@ -1,0 +1,53 @@
+name: Reconcile expired Karya cloud execution
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/reconcile-karya-timeout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Read exact intent and retire only terminated dispatch
+        env:
+          KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request,urllib.error
+          origin='https://autonomous-career-agent-cloud.pages.dev'
+          dispatch='b772fa45-5d9b-4028-83b1-e7254052afb2'
+          task='959f9ec8-39c3-4073-9f1a-2a0e7dac6744'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def call(path,body=None):
+              req=urllib.request.Request(origin+path,data=None if body is None else json.dumps(body).encode(),headers={'X-API-Key':os.environ['KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-reviewed-recovery'})
+              try:
+                  with opener.open(req,timeout=35) as r:return r.status,json.loads(r.read(10000))
+              except urllib.error.HTTPError as e:
+                  return e.code,{}
+          path='/api/worker/event-runtime?timeout_audit='+dispatch
+          for _ in range(16):
+              code,d=call(path)
+              if code==200 and d.get('mode')=='read_only_timeout_audit':break
+              if code in (401,403):raise SystemExit('Authenticated read denied')
+              time.sleep(10)
+          else:raise SystemExit('Audit deployment not ready')
+          row=d['record']
+          assert row['task_id']==task and str(row['workflow_run_id'])=='47827985049'
+          print('BEFORE',json.dumps(row,sort_keys=True))
+          if row['dispatch_state']!='finished':
+              code,d=call('/api/worker/reconcile-ended-dispatch',{'dispatch_id':dispatch,'confirm':'RECONCILE_WITHOUT_RETRY'})
+              print('RECONCILIATION_HTTP',code)
+              if code!=200 or d.get('repaired') is not True:raise SystemExit('Exact termination or ledger guard unavailable; no retry')
+          code,d=call(path)
+          assert code==200 and d['record']['task_id']==task and d['record']['dispatch_state']=='finished'
+          print('AFTER',json.dumps(d['record'],sort_keys=True))
+          code,d=call('/api/worker/event-runtime?dispatch_audit=1')
+          assert code==200
+          print('DISPATCH_DIAGNOSTICS',json.dumps(d['diagnostic'],sort_keys=True))
+          PY
