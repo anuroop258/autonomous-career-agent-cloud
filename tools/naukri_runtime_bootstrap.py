@@ -1,5 +1,6 @@
 """Run one owner-reserved Naukri task on Railway; no local browser or secret output."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,10 @@ def request(url, token, payload=None, *, github=False, method=None):
             return r.status,json.loads(r.read(12_000_000))
     except urllib.error.HTTPError as e:
         return e.code,{}
+def same_blob(meta, data):
+    sha=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+    return meta.get('type')=='file' and meta.get('size')==len(data) and meta.get('sha')==sha
+
 def main():
     task=os.environ["CAREER_AGENT_TASK_ID"]
     run=os.environ["GITHUB_RUN_ID"]
@@ -55,11 +60,18 @@ def main():
         with zipfile.ZipFile(io.BytesIO(Fernet(key.encode()).decrypt(updated.encode()))) as z:
             if not {"profile.json","applications.db"}.issubset(z.namelist()): raise RuntimeError("Incomplete native encrypted state")
         code,meta=request(REPO+"/contents/career-agent-private.enc?ref=main",token,github=True)
-        if code!=200 or base64.b64decode(meta.get("content",""))!=original:raise RuntimeError("Private state changed; preserve task for reconciliation")
+        if code!=200 or not same_blob(meta,original):
+            # Preserve ciphertext in the private repository, not public logs.
+            conflict=REPO+"/contents/state-conflicts/"+task+".enc"
+            saved,_=request(conflict,token,{"message":"Preserve native encrypted conflict evidence","branch":"main","content":base64.b64encode(updated.encode()).decode()},github=True,method="PUT")
+            if saved not in (200,201):
+                rc,old=request(conflict+"?ref=main",token,github=True)
+                if rc!=200 or not same_blob(old,updated.encode()):raise RuntimeError("Native conflict evidence persistence failed")
+            raise RuntimeError("Private state changed; encrypted conflict retained")
         code,_=request(REPO+"/contents/career-agent-private.enc",token,{"message":"Persist verified native Naukri run","sha":meta["sha"],"branch":"main","content":base64.b64encode(updated.encode()).decode()},github=True,method="PUT")
         if code not in (200,201):raise RuntimeError("Native encrypted state not persisted")
     code,ack=call("finish",persisted=bool(updated))
     if code!=200 or ack.get("ok") is not True:raise RuntimeError("Native terminal acknowledgement unavailable")
     print("NATIVE_RESULT",result.get("status"),"inspected",result.get("inspected"),"eligible",result.get("eligible"),"confirmed",ack.get("applications_submitted"))
-    return 0 if result.get("status")=="COMPLETE" else 1
+    return 0 if result.get("status") in ("COMPLETE","TIME_BUDGET") else 1
 if __name__=="__main__":raise SystemExit(main())
