@@ -135,3 +135,34 @@ test('expired claim never released while detached worker runs, result unavailabl
  }
  const f=expiredCloudFixture();assert.equal(await isolateEndedApplication(f.env,f.fetcher,f.t,'different'),false);
 });
+
+
+import {recoverReviewedKarya} from '../functions/api/worker/reconcile-ended-dispatch.js';
+const karyaDispatch='b772fa45-5d9b-4028-83b1-e7254052afb2',karyaTask='959f9ec8-39c3-4073-9f1a-2a0e7dac6744',karyaRun='47827985049',karyaRev='31981121af6e6260f25ea36327fbdcef7254f9e1';
+function karyaFixture(){
+ const f=fixture(),url='https://job-boards.greenhouse.io/karya/jobs/5469564008';
+ f.db.exec("DELETE FROM event_continuous_dispatch; DELETE FROM event_submission_intents; DELETE FROM event_attempt_history; DELETE FROM event_application_tasks");
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,lease,lease_until,launch_started,attempt) VALUES(?,'karya',?,'hash','CLAIMED',?,?,'manual','expired',?,1,1)").run(karyaTask,JSON.stringify({target_url:url}),f.t-1000,f.t-700,f.t-600);
+ f.db.prepare("INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,workflow_run_id,scope,task_id,result) VALUES(?,'blocked',?,?,?,'manual',?,'review_required')").run(karyaDispatch,f.t-1000,f.t-700,karyaRun,karyaTask);
+ f.env.RAILWAY_RUNNER_URL='https://fixture.up.railway.app';
+ f.health={status:'ready',engine_revision:karyaRev};
+ f.run={id:Number(karyaRun),status:'completed',conclusion:'failure',event:'workflow_dispatch',display_title:'Continuous fill '+karyaDispatch,repository:{full_name:'anuroop258/autonomous-career-agent-cloud'}};
+ f.fetcher=async url=>url.includes('railway.app')?Response.json(f.health):Response.json(f.run);
+ return f;
+}
+test('reviewed Karya no-click incident retires only its exact expired task after replacement worker',async()=>{
+ const f=karyaFixture();assert.equal(await recoverReviewedKarya(f.env,f.fetcher,f.t),true);
+ const row=f.db.prepare("SELECT state,outcome,stop_requested FROM event_application_tasks").get();
+ assert.deepEqual({...row},{state:'BLOCKED',outcome:'WORKER_TIMEOUT_BEFORE_CLICK',stop_requested:1});
+ assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'finished');
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM event_submission_intents').get().n,0);
+});
+test('reviewed Karya recovery rejects changed revision, any intent, live workflow or fresh lease',async()=>{
+ for(const kind of ['revision','intent','workflow','lease']){
+  const f=karyaFixture();if(kind==='revision')f.health.engine_revision='old';if(kind==='workflow')f.run.status='in_progress';
+  if(kind==='lease')f.db.prepare('UPDATE event_application_tasks SET lease_until=?').run(f.t+10);
+  if(kind==='intent')f.db.prepare("INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES(?,'karya','fixture',1,'expired','permit',1,'RESERVED',1)").run(karyaTask);
+  assert.equal(await recoverReviewedKarya(f.env,f.fetcher,f.t),false,kind);
+  assert.equal(f.db.prepare('SELECT state FROM event_continuous_dispatch').get().state,'blocked');
+ }
+});

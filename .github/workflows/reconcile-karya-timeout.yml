@@ -10,7 +10,7 @@ jobs:
   reconcile:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - name: Read exact intent and retire only terminated dispatch
         env:
@@ -41,9 +41,13 @@ jobs:
           assert row['task_id']==task and str(row['workflow_run_id'])=='47827985049'
           print('BEFORE',json.dumps(row,sort_keys=True))
           if row['dispatch_state']!='finished':
-              code,d=call('/api/worker/reconcile-ended-dispatch',{'dispatch_id':dispatch,'confirm':'RECONCILE_WITHOUT_RETRY'})
-              print('RECONCILIATION_HTTP',code)
-              if code!=200 or d.get('repaired') is not True:raise SystemExit('Exact termination or ledger guard unavailable; no retry')
+              for _ in range(18):
+                  code,d=call('/api/worker/reconcile-ended-dispatch',{'dispatch_id':dispatch,'confirm':'RECONCILE_WITHOUT_RETRY'})
+                  print('RECONCILIATION_HTTP',code)
+                  if code==200 and d.get('repaired') is True:break
+                  if code not in (409,502,503,504):raise SystemExit('Unexpected response; no writes')
+                  time.sleep(10)
+              else:raise SystemExit('Exact termination or ledger guard unavailable; no application retry')
           code,d=call(path)
           assert code==200 and d['record']['task_id']==task and d['record']['dispatch_state']=='finished'
           print('AFTER',json.dumps(d['record'],sort_keys=True))
