@@ -20,8 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Reviewed V7 gateway integrity including uncertainty and exact owner-task claim fences
-        run: test "$(git hash-object functions/_lib/event_delivery_preview.js)" = '49314a8e74b24dae186f0bc9099a4b0863d1afad'
+      - name: Reviewed V7 gateway integrity including uncertainty, exact owner-task claim fences and native execution exclusion
+        run: test "$(git hash-object functions/_lib/event_delivery_preview.js)" = 'bb5f11840102c4a9e3ed07fa9a28b248b22d2a60'
       - run: node --experimental-default-type=module --test tests/owner-automation.test.mjs tests/owner-portal.test.mjs tests/owner-event.test.mjs tests/native-dispatch-fence.test.mjs tests/provider-validation.test.mjs tests/test_event_preview_gateway.mjs tests/event-runtime.test.mjs tests/bounded-usage.test.mjs tests/engine-diagnostic.test.mjs
       - run: npm ci && npm run build && npm run test:resume-match && npm run test:resume-review
         working-directory: webapp/frontend

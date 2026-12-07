@@ -31,7 +31,7 @@ test("cloud browser readiness and saved login timestamps expose no session mater
  e.DB.prepare=sql=>sql==="SELECT portal,updated_at FROM private_portal_sessions"?{all:async()=>({success:true,results:[{portal:"naukri",updated_at:1796536800,ciphertext:"encrypted-private",revision:"private-revision"},{portal:"linkedin",updated_at:1796536801},{portal:"invalid",updated_at:1796536802},{portal:"indeed",updated_at:"invalid"}]})}:original(sql);
  const data=await (await onRequestGet({request:req("owner-secret"),env:e})).json();
  assert.deepEqual(data.portal_sessions,{naukri:{saved_at:1796536800},linkedin:{saved_at:1796536801}});
- assert.equal(data.portal_browser_configured,true);assert.equal(data.native_mode_blocked,true);assert.equal(data.native_portals.naukri,false);
+ assert.equal(data.portal_browser_configured,true);assert.equal(data.native_mode_blocked,true);assert.equal(data.native_portals.naukri,true);assert.equal(data.native_portals.linkedin,false);
  assert.equal(data.portal_browser_mode_blocked,false);assert.equal(JSON.stringify(data).includes("encrypted-private"),false);assert.equal(JSON.stringify(data).includes("private-revision"),false);
 });
 test("session-store failure preserves independent operational controls",async()=>{

@@ -49,7 +49,7 @@ export async function onRequestGet({request,env}) {
     if(response.ok){
       const result=await response.json();
       queueAvailable=true;
-      tasks=(result.tasks||[]).slice(0,20).map(t=>({task_id:t.task_id,portal:t.portal,status:t.status,requested_at:t.requested_at,updated_at:t.updated_at,operation:t.operation}));
+      tasks=(result.tasks||[]).slice(0,20).map(t=>({task_id:t.task_id,portal:t.portal,status:t.status,requested_at:t.requested_at,updated_at:t.updated_at,operation:t.operation,job_ref:t.job_ref,...(t.job_ref==='railway-native-naukri'?{error:t.error}: {})}));
     }
   } catch {}
   // Metadata only. Never return portal cookies, session ciphertext or revision tokens.
