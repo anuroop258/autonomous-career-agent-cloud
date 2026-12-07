@@ -1,6 +1,7 @@
 import re
 import os
 from pathlib import Path
+from urllib.parse import urlsplit, urljoin
 
 # IMPORTANT: attach-only mode. Never create Playwright/Chromium when using an existing Chrome.
 async def connect_to_real_chrome_only(playwright, cdp_url):
@@ -83,10 +84,18 @@ class NaukriAgent:
             "please answer all mandatory questions when reapplying",
         ))
 
-    def __init__(self):
+    def __init__(self, *, native_only=False, native_submit_guard=None):
+        # Apply may submit immediately. Require durable per-vacancy authorization
+        # before the first native Apply action, not merely the final button.
+        if native_submit_guard is not None and (not native_only or not callable(native_submit_guard)):
+            raise ValueError("Native submission requires native-only scope and callable guard")
+        self.native_only = bool(native_only)
+        self.native_submit_guard = native_submit_guard
+        self.native_attempt_armed = False
+        self.native_halt_reason = None
         self.engine = AnswerEngine()
         self.con = db()
-        self.dry_run = True  # Intentionally never submit; leave native application tab open and move to next job.
+        self.dry_run = native_submit_guard is None  # Default/offline behavior unchanged.
         self.max_jobs = int(os.getenv("MAX_JOBS", "3"))
         cfg_path = os.path.join(os.path.dirname(__file__), "role_config.json")
         try:
@@ -394,6 +403,8 @@ class NaukriAgent:
             )
         except Exception as e:
             print(f"  Warning: could not record application result: {e}")
+            if self.native_only:
+                raise
 
     async def _click_external_apply_from_naukri(self, page):
         """Click only the verified external/company-site Apply CTA on a Naukri job page."""
@@ -625,7 +636,24 @@ class NaukriAgent:
             )
             return "external_error"
 
+    @staticmethod
+    def native_host(url):
+        try:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            return (parsed.scheme == "https" and not parsed.username
+                    and not parsed.password and (host == "naukri.com"
+                    or host.endswith(".naukri.com")) and parsed.port in (None, 443))
+        except (TypeError, ValueError):
+            return False
+
     async def process_job(self, context, url):
+        if self.native_only:
+            self.native_attempt_armed = False
+            if self.native_halt_reason:
+                return "native_execution_halted"
+            if not self.native_host(url):
+                return "untrusted_external_job_url"
         # TAB OWNERSHIP CONTRACT:
         # - One fresh page per job.
         # - Never select/close a pre-existing user tab.
@@ -666,7 +694,7 @@ class NaukriAgent:
                 print("  BLOCKED: CAPTCHA/OTP/security verification.")
                 return status
 
-            if "naukri.com" not in page.url.lower():
+            if (not self.native_host(page.url) if self.native_only else "naukri.com" not in page.url.lower()):
                 # A search result must begin on Naukri. Do not treat an
                 # arbitrary redirect as a validated application handoff: the
                 # external path below is entered only after its actual Naukri
@@ -709,6 +737,9 @@ class NaukriAgent:
             # Click only the validated external Apply CTA, then hand the
             # resulting page to the canonical company-site form engine.
             if await self._native_apply_target_is_external(page):
+                if self.native_only:
+                    status = "external_skipped"
+                    return status
                 leave_page_open = True
                 print(
                     "  MATCHED JOB HAS EXTERNAL/COMPANY-SITE APPLY CTA — "
@@ -822,7 +853,18 @@ class NaukriAgent:
             # on the original job-detail tab.
             pages_before_apply = list(context.pages)
 
-            clicked = await self.click_apply_for_current_job(page)
+            if self.native_only:
+                if self.dry_run:
+                    status = "native_preview_eligible"
+                    return status
+                if await self.native_submit_guard(url, title, company, match) is not True:
+                    status = "native_authorization_denied"
+                    return status
+                self.native_attempt_armed = True
+                leave_page_open = True
+                clicked = await self.click_native_apply_once(page)
+            else:
+                clicked = await self.click_apply_for_current_job(page)
             if not clicked:
                 status = "apply_not_found"
                 print("  Apply control not found.")
@@ -837,6 +879,9 @@ class NaukriAgent:
             await asyncio.sleep(800 / 1000)
 
             if await self.detect_naukri_apply_error(page):
+                if self.native_only:
+                    status = "native_submission_uncertain"
+                    return status
                 print("  APPLY ERROR: Naukri returned a processing error. Retrying Apply once...")
                 try:
                     await page.reload(wait_until="domcontentloaded", timeout=15000)
@@ -949,6 +994,9 @@ class NaukriAgent:
                 # the preflight classification. That is still an intended external
                 # application and must be handed to the company-site engine.
                 print(f"  EXTERNAL APPLY DESTINATION DETECTED: {active.url}")
+            if self.native_only and not self.native_host(active.url):
+                status = "native_external_redirect"
+                return status
 
             # Native Naukri application path.
             # Keep the application tab open after filling/submitting so the user
@@ -982,7 +1030,8 @@ class NaukriAgent:
             return status
         finally:
             self.current_resume_path = None
-            await self.record_result(url, title, status, company=company, description=body, match=match)
+            if status not in ("native_preview_eligible", "native_authorization_denied"):
+                await self.record_result(url, title, status, company=company, description=body, match=match)
             try:
                 if not leave_page_open and not page.is_closed():
                     await page.close()
@@ -1432,6 +1481,31 @@ class NaukriAgent:
         except Exception:
             pass
         return False
+
+    async def click_native_apply_once(self, page):
+        """Strict native mode: one unambiguous native Apply control, one click."""
+        if not self.native_attempt_armed or not self.native_host(page.url):
+            return False
+        names = re.compile(r"^(apply|apply now|apply for this job|easy apply|quick apply)$", re.I)
+        controls = page.get_by_role("button", name=names).or_(page.get_by_role("link", name=names))
+        candidates = []
+        for i in range(await controls.count()):
+            element = controls.nth(i)
+            if not await element.is_visible() or await element.is_disabled():
+                continue
+            attrs = [await element.get_attribute(k) or "" for k in
+                     ("href", "data-url", "data-href", "data-apply-url", "aria-label", "title")]
+            if any(x in " ".join(attrs).lower() for x in ("company site", "employer site", "external")):
+                continue
+            if any(v and not self.native_host(urljoin(page.url, v)) for v in attrs[:4]):
+                continue
+            candidates.append(element)
+        if len(candidates) != 1:
+            return False
+        element = candidates[0]
+        await element.scroll_into_view_if_needed()
+        await element.click(timeout=10000)
+        return True
 
     async def click_apply_for_current_job(self, page):
         """Perform a verified Apply click using the visible job-page control.
@@ -2826,6 +2900,8 @@ class NaukriAgent:
             )
 
             for url in urls:
+                if self.native_only and (self.native_halt_reason or self.native_jobs_found >= self.target_native_applications):
+                    return
                 if len(self.seen_urls) >= self.max_total_candidates:
                     print(f"  Candidate scan cap reached ({self.max_total_candidates}); ending this role.")
                     break
@@ -2848,6 +2924,9 @@ class NaukriAgent:
                         self.process_job(context, url),
                         timeout=120,
                     )
+                    if self.native_only and self.native_attempt_armed and outcome != "applied":
+                        self.native_halt_reason = outcome
+                        return
                     if outcome in ("external_filled", "external_blocked", "external_error", "external"):
                         self.external_jobs_skipped += 1
                         if outcome == "external_filled":
@@ -2859,11 +2938,17 @@ class NaukriAgent:
                     elif outcome == "naukri_apply_error":
                         self.naukri_apply_errors += 1
                 except asyncio.TimeoutError:
+                    if self.native_only and self.native_attempt_armed:
+                        self.native_halt_reason = "native_submission_uncertain"
+                        return
                     print(
                         "  JOB TIMEOUT: this job exceeded 120 seconds. "
                         "Leaving its owned tab open and continuing to the next job."
                     )
                 except Exception as e:
+                    if self.native_only and self.native_attempt_armed:
+                        self.native_halt_reason = "native_submission_uncertain"
+                        return
                     print(f"  SKIPPED due to error: {type(e).__name__}: {e}")
 
             if not next_url:
