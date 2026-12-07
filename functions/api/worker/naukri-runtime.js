@@ -5,7 +5,7 @@ export async function onRequestPost({request,env}){
  let b;try{b=await request.json()}catch{return reply({detail:'Invalid request'},400)}
  if(!b||!uuid(b.task_id))return reply({detail:'Invalid task scope'},400);
  try{
- if(['check','reserve','receipt','uncertain'].includes(b.action))return await nativeCallback(env,b);
+ if(['check','reserve','receipt','uncertain','pause','resume_consumed'].includes(b.action))return await nativeCallback(env,b);
  if(!validRun(b.workflow_run_id))return reply({detail:'Workflow identity required'},400);
  let task=await nativeTask(env,b.task_id);if(!task)return reply({detail:'Native task missing'},404);
  if(b.action==='start'){
@@ -36,14 +36,14 @@ export async function onRequestPost({request,env}){
  if(!response.ok||response.status===202)return reply({detail:'Native runtime not terminal'},409);
  const data=await response.json();
  if(data.task_id!==task.task_id||data.status==='RUNNING')return reply({detail:'Result scope mismatch'},409);
- if(data.private_bundle&&b.persisted!==true)return reply({detail:'Encrypted state persistence required'},409);
+ if((data.private_bundle||data.applications_submitted>0)&&b.persisted!==true)return reply({detail:'Encrypted state persistence required'},409);
  const n=await env.DB.prepare("SELECT COUNT(*) AS n FROM native_naukri_intents WHERE task_id=? AND state='CONFIRMED'").bind(task.task_id).first();
  if(!n||n.n!==data.applications_submitted)return reply({detail:'Submission receipt count mismatch'},409);
- const stamp=now(),status=task.stop_requested?'cancelled':data.status==='COMPLETE'?'completed':'failed';
+ const stamp=now(),status=task.stop_requested?'cancelled':['COMPLETE','TIME_BUDGET'].includes(data.status)?'completed':'failed';
  const summary='Native: '+String(data.status).slice(0,60)+'; inspected='+Number(data.inspected||0)+'; eligible='+Number(data.eligible||0)+'; confirmed='+n.n;
  await env.DB.batch([
  env.DB.prepare("UPDATE native_naukri_intents SET state='UNCERTAIN',updated_at=? WHERE task_id=? AND state='ARMED'").bind(stamp,task.task_id),
- env.DB.prepare("UPDATE tasks SET status=?,finished_at=?,updated_at=?,log_tail=?,error=? WHERE task_id=? AND github_run_id=? AND status IN ('running','stopping')").bind(status,stamp,stamp,summary,status==='completed'?null:summary,task.task_id,b.workflow_run_id)]);
+ env.DB.prepare("UPDATE tasks SET status=?,finished_at=?,updated_at=?,log_tail=?,error=? WHERE task_id=? AND github_run_id=? AND status IN ('running','stopping')").bind(status,stamp,stamp,summary,status==='completed'?null:(data.browser_retained?'NATIVE_RETAINED: ':'')+summary,task.task_id,b.workflow_run_id)]);
  return reply({ok:true,status,applications_submitted:n.n});
  }
  return reply({detail:'Unsupported native action'},400);
