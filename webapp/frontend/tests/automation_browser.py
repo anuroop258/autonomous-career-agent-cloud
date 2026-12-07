@@ -12,7 +12,7 @@ try:
             urllib.request.urlopen("http://127.0.0.1:4173/",timeout=1).close();break
         except OSError:time.sleep(.3)
     else:raise RuntimeError("fixture server unavailable")
-    state={"enabled":False,"queue":[],"calls":[],"batch_enabled":False,"manual_ready":False,"paths":[],"portal_calls":[]}
+    state={"enabled":False,"queue":[],"calls":[],"batch_enabled":False,"manual_ready":False,"paths":[],"portal_calls":[],"event_unavailable":False,"event_unauthorized":False}
     with sync_playwright() as p:
         browser=p.chromium.launch(args=["--no-sandbox","--host-resolver-rules=MAP careeragent.test 127.0.0.1","--no-proxy-server"])
         page=browser.new_page()
@@ -27,7 +27,13 @@ try:
             elif path=="owner/browser-workspace":
                 state["portal_calls"].append(body)
                 response={"url":"https://autonomous-career-agent-private-data-production.up.railway.app/workspace/#"+"a"*50,"mode":"login_only","expires_in":60}
+            elif path=="owner/assistance-draft":
+                response={"available":True,"saved_at":int(time.time()),"expires_at":int(time.time())+120,"fields":[{"label":"Example field","kind":"text","value":"Fixture saved answer"}]}
             elif path=="owner/event":
+                if req.method=="GET" and state["event_unauthorized"]:
+                    r.fulfill(status=401,content_type="application/json",body=json.dumps({"detail":"Unauthorized"}));return
+                if req.method=="GET" and state["event_unavailable"]:
+                    r.fulfill(status=503,content_type="application/json",body=json.dumps({"detail":"Temporary status failure"}));return
                 if req.method=="POST":
                     state["calls"].append(body)
                     if body["action"] in ("start_master","stop_master"):
@@ -98,6 +104,23 @@ try:
         page.get_by_role("button",name="Needs assistance",exact=True).click()
         expect(page.get_by_role("heading",name="Action required")).to_be_visible()
         page.get_by_role("button",name="Overview",exact=True).click()
+        state["queue"]=[{"task_id":"saved-fixture","title":"Saved vacancy","company":"Fixture","state":"ACTION_REQUIRED","outcome":"ATS_REVIEW_READY","origin":"manual","target_url":"https://jobs.lever.co/fixture/example","stop_requested":False,"updated_at":int(time.time()),"draft_available":True,"retained_browser":{"available":True,"last_seen":int(time.time()),"expires_at":int(time.time())+120,"reason":"ATS_REVIEW_READY"}}]
+        page.get_by_role("button",name="View current and saved applications").click()
+        card=page.get_by_role("article",name="Saved vacancy activity")
+        expect(card.get_by_role("button",name="View saved form state")).to_be_enabled(timeout=12000)
+        card.get_by_role("button",name="View saved form state").click()
+        expect(card.get_by_text("Fixture saved answer")).to_be_visible()
+        state["event_unavailable"]=True
+        expect(page.get_by_text("Live status temporarily unavailable.",exact=False)).to_be_visible(timeout=12000)
+        expect(card.get_by_text("Fixture saved answer")).to_be_visible()
+        expect(card.get_by_role("button",name="Open original saved browser")).to_be_disabled()
+        expect(card.get_by_role("button",name="View saved form state")).to_be_disabled()
+        state["event_unavailable"]=False
+        expect(card.get_by_role("button",name="View saved form state")).to_be_enabled(timeout=12000)
+        expect(card.get_by_text("Fixture saved answer")).to_be_visible()
+        state["event_unauthorized"]=True
+        expect(card).to_have_count(0,timeout=12000)
+        expect(card.get_by_text("Fixture saved answer")).to_have_count(0)
         page.screenshot(path="automation-fixture.png",full_page=True)
         browser.close()
     print("AUTOMATION_BROWSER_FIXTURE_PASS")
