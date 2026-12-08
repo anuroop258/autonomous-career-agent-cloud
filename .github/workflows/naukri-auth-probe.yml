@@ -1,0 +1,43 @@
+name: Naukri read-only account verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naukri-auth-probe.yml']
+permissions:
+  contents: read
+concurrency:
+  group: naukri-auth-probe
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify saved account through existing Railway browser (no application)
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request, urllib.error
+          url='https://autonomous-career-agent-cloud.pages.dev/api/worker/naukri-runtime'
+          def call(action):
+              req=urllib.request.Request(url,data=json.dumps({'action':action}).encode(),headers={'X-API-Key':os.environ['CONTROL_KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-Auth-Probe'},method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=70) as r:return r.status,json.loads(r.read(8192))
+              except urllib.error.HTTPError as e:return e.code,{}
+          for _ in range(36):
+              status,data=call('auth_probe')
+              if status==202:break
+              if status not in (400,404,502,503):raise SystemExit('AUTH_PROBE_START_HTTP '+str(status))
+              time.sleep(10)
+          else:raise SystemExit('AUTH_PROBE_START_UNAVAILABLE')
+          for _ in range(36):
+              status,data=call('auth_probe_result')
+              if status==200:
+                  print('AUTH_PROBE_RESULT',data.get('status'), 'restore',data.get('session_restore'),'profile_http',data.get('profile_response_status'),'profile_verified',data.get('profile_response_verified'))
+                  raise SystemExit(0 if data.get('status')=='AUTHENTICATED' else 1)
+              if status!=202:raise SystemExit('AUTH_PROBE_POLL_HTTP '+str(status))
+              time.sleep(5)
+          raise SystemExit('AUTH_PROBE_TIMEOUT')
+          PY
