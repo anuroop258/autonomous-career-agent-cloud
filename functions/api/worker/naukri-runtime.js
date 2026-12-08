@@ -3,6 +3,19 @@ export async function onRequestPost({request,env}){
  if(!configured(env))return reply({detail:'Native runtime unavailable'},503);
  // The internal middleware authenticates X-API-Key; this route never exposes private state to browsers.
  let b;try{b=await request.json()}catch{return reply({detail:'Invalid request'},400)}
+ // Read-only diagnostic through the existing authenticated worker endpoint.
+ // No job dispatch, no bundle transfer, no Apply, and no profile values.
+ if(b?.action==='auth_probe'){
+   try{
+     const active=await env.DB.prepare("SELECT task_id FROM tasks WHERE status IN ('queued','running','stopping') LIMIT 1").first();
+     if(active)return reply({detail:'Execution active'},409);
+     const response=await runner(env,'/native-naukri-auth-probe',{});
+     if(!response.ok)return reply({detail:'Auth probe unavailable',provider_status:response.status},response.status===409?409:502);
+     const d=await response.json();
+     const states=['AUTHENTICATED','LOGIN_UNVERIFIED','LOGIN_REQUIRED','ACCESS_DENIED','RATE_LIMITED','HUMAN_VERIFICATION_REQUIRED','UNEXPECTED_ORIGIN','PROBE_ERROR','SESSION_NOT_RESTORED'];
+     return reply({status:states.includes(d.status)?d.status:'PROBE_ERROR',session_restore:['restored','restore_unavailable','no_saved_state'].includes(d.session_restore)?d.session_restore:null,profile_response_status:Number.isInteger(d.profile_response_status)?d.profile_response_status:0,profile_response_verified:d.profile_response_verified===true});
+   }catch{return reply({detail:'Read-only probe failed'},503);}
+ }
  if(!b||!uuid(b.task_id))return reply({detail:'Invalid task scope'},400);
  try{
  if(['check','reserve','receipt','uncertain','pause','resume_consumed','progress'].includes(b.action))return await nativeCallback(env,b);
