@@ -5,11 +5,12 @@ export async function onRequestPost({request,env}){
  let b;try{b=await request.json()}catch{return reply({detail:'Invalid request'},400)}
  // Read-only diagnostic through the existing authenticated worker endpoint.
  // No job dispatch, no bundle transfer, no Apply, and no profile values.
- if(b?.action==='auth_probe'){
+ if(['auth_probe','auth_probe_result'].includes(b?.action)){
    try{
      const active=await env.DB.prepare("SELECT task_id FROM tasks WHERE status IN ('queued','running','stopping') LIMIT 1").first();
      if(active)return reply({detail:'Execution active'},409);
-     const response=await runner(env,'/native-naukri-auth-probe',{});
+     const response=await runner(env,'/native-naukri-auth-probe',b.action==='auth_probe'?{}:undefined);
+     if(response.status===202)return reply({status:'RUNNING'},202);
      if(!response.ok)return reply({detail:'Auth probe unavailable',provider_status:response.status},response.status===409?409:502);
      const d=await response.json();
      const states=['AUTHENTICATED','LOGIN_UNVERIFIED','LOGIN_REQUIRED','ACCESS_DENIED','RATE_LIMITED','HUMAN_VERIFICATION_REQUIRED','UNEXPECTED_ORIGIN','PROBE_ERROR','SESSION_NOT_RESTORED'];
