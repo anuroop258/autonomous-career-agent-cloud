@@ -1,0 +1,26 @@
+name: Native search failure read-only inspection
+on:
+  push:
+    branches: [diagnostics/native-search-failure-8199422d]
+    paths: ['.github/workflows/native-search-failure-inspection.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read exact finished result without replay
+        env:
+          CONTROL_KEY: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.error, re
+          req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/naukri-runtime',data=json.dumps({'action':'poll','task_id':'8199422d-02c8-4782-94fc-c61212554405','workflow_run_id':'48085795209'}).encode(),headers={'X-API-Key':os.environ['CONTROL_KEY'],'Content-Type':'application/json','User-Agent':'CareerAgent-Native-Diagnostic'},method='POST')
+          try:
+              with urllib.request.urlopen(req,timeout=40) as r:
+                  d=json.loads(r.read(12000000))
+              print('NATIVE_SEARCH_FAILURE',json.dumps({k:d.get(k) for k in ('status','stage','reason','error_type','browser_retained','search_pages','discovered','attempted','applications_submitted')}))
+          except urllib.error.HTTPError as e:
+              print('RESULT_HTTP',e.code)
+          PY
