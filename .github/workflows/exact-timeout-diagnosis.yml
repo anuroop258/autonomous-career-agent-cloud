@@ -1,0 +1,94 @@
+name: Exact failed cloud attempt read-only diagnosis
+on:
+  push:
+    branches: ['diagnose/aera-exact-timeout-48536225078']
+    paths: ['.github/workflows/exact-timeout-diagnosis.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anuroop258/autonomous-career-agent-private-data
+          ref: 1ee3ab69ae2229650ad396e8422f3efb992095a6
+          token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
+          path: private-data
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install cryptography
+      - name: Read only exact attempt and report safe stage metadata
+        env:
+          KEY: ${{ secrets.CAREER_AGENT_PRIVATE_BUNDLE_KEY }}
+          CONTROL: ${{ secrets.CLOUD_CONTROL_API_KEY }}
+        run: |
+          python - <<'PY'
+          import io,json,os,re,zipfile,urllib.request,urllib.error
+          from pathlib import Path
+          from cryptography.fernet import Fernet
+          task='878d236c-3ffe-493c-8991-19852a5ba71d'
+          dispatch='4ae22f7d-e4f5-47a9-9f67-264ee6c9a9f0'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          try:
+              req=urllib.request.Request('https://autonomous-career-agent-cloud.pages.dev/api/worker/event-runtime?timeout_audit='+dispatch,headers={'X-API-Key':os.environ['CONTROL'],'User-Agent':'CareerAgent-read-only-diagnosis'})
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as res:
+                  d=json.loads(res.read(20000))
+              assert d.get('mode')=='read_only_timeout_audit'
+              row=d['record']
+              assert row['task_id']==task and str(row['workflow_run_id'])=='48536225078'
+              states={'BLOCKED','TIMEOUT','UNKNOWN_OUTCOME','SUBMISSION_UNCERTAIN','CONFIRMED','RESERVED','UNCERTAIN','SUBMITTED','finished','blocked','running','invoking','accepted','dispatching'}
+              print('EXACT_LEDGER',json.dumps({k:(row.get(k) if row.get(k) in states else None) for k in ('dispatch_state','task_state','outcome','intent_state')}|{k:row.get(k) if type(row.get(k)) is int and row[k] in (0,1) else None for k in ('launch_started','click_authorized','receipt_confirmed')}))
+          except Exception as e:
+              print('AUDIT_UNAVAILABLE',type(e).__name__)
+          f=Fernet(os.environ['KEY'].encode('ascii'))
+          z=zipfile.ZipFile(io.BytesIO(f.decrypt(Path('private-data/career-agent-private.enc').read_bytes())))
+          name='cloud_private/diagnostics/'+task+'.enc'
+          if name not in z.namelist():
+              print('EXACT_DIAGNOSTIC_ABSENT')
+              raise SystemExit(1)
+          raw=f.decrypt(z.read(name)).decode('utf-8','replace')
+          print('DIAGNOSTIC_BYTES',len(raw.encode()))
+          markers={
+              'resume_tailoring':r'resume tailor|tailoring resume|tailoring|gemini_minimal',
+              'resume_ready':r'resume (?:generated|created|saved|ready|uploaded)|tailor(?:ing)? complete',
+              'gemini':r'gemini',
+              'field_scan':r'inspect_form|scan(?:ning)? (?:form|fields)|form scan|detected [0-9]+ fields',
+              'field_fill':r'fill(?:ing|ed) (?:field|form)|fields_filled|filled fields',
+              'question':r'question|answer ledger',
+              'browser':r'chromium|playwright|browser|cdp',
+              'timeout':r'timeout|timed out',
+              'validation':r'validation|verify_required_fields|final.form.check',
+              'receipt_observation':r'ATS_RECEIPT_V7: observing final-click response',
+              'receipt_verified':r'ATS_RECEIPT_V7: new employer confirmation verified',
+              'authorization':r'reserving_intent|click_authorization|authorize_click|submission_authorization',
+              'submit_click':r'submit_click|SUBMIT_CLICK',
+              'captcha':r'captcha|required human verification',
+              'scope_failure':r'ATS_SCOPE_FAILURE',
+              'checkpoint':r'checkpoint',
+              'already_applied':r'ALREADY_APPLIED',
+              'error':r'error|exception|failed',
+          }
+          sequence=[]
+          for index,line in enumerate(raw.splitlines(),1):
+              hits=[name for name,pattern in markers.items() if re.search(pattern,line,re.I)]
+              if hits:sequence.append([index,hits])
+          print('MARKER_COUNTS',json.dumps({k:sum(k in h for _,h in sequence) for k in markers},sort_keys=True))
+          print('LAST_MARKERS',json.dumps(sequence[-35:]))
+          print('RAW_LINE_COUNT',len(raw.splitlines()))
+          paths=[n for n in z.namelist() if n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('.enc')]
+          print('CHECKPOINT_COUNT',len(paths))
+          stages={'OPENED','FILLING','SUBMITTING','READY_FOR_REVIEW','READY_TO_SUBMIT','ATS_REVIEW_READY','AUTH_PROGRESS','EMPLOYER_RESPONSE','FINAL_FORM_CHECK','CLICK_AUTHORIZATION','FINAL_RECHECK','SUBMIT_CLICK','RECEIPT_PERSISTENCE','RECEIPT_ACKNOWLEDGEMENT'}
+          for n in paths[:20]:
+              try:
+                  obj=json.loads(f.decrypt(z.read(n)))
+                  if not isinstance(obj,dict):continue
+                  print('CHECKPOINT_META',json.dumps({'stage':obj.get('stage') if isinstance(obj.get('stage'),str) and obj['stage'] in stages else None,'phase':obj.get('phase') if isinstance(obj.get('phase'),str) and obj['phase'] in stages else None,'has_resume':bool(obj.get('resume')),'saved_field_count':len(obj['fields']) if isinstance(obj.get('fields'),list) else None,'receipt':n.endswith('-receipt.enc'),'submission_diagnostic':n.endswith('-submission-diagnostic.enc'),'review_snapshot':n.endswith('/review-state.enc')}))
+              except Exception:
+                  print('CHECKPOINT_METADATA_UNAVAILABLE')
+          print('READ_ONLY_COMPLETE')
+          PY
