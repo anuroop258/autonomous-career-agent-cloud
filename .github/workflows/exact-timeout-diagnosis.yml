@@ -90,66 +90,26 @@ jobs:
                   print('CHECKPOINT_META',json.dumps({'stage':obj.get('stage') if isinstance(obj.get('stage'),str) and obj['stage'] in stages else None,'phase':obj.get('phase') if isinstance(obj.get('phase'),str) and obj['phase'] in stages else None,'has_resume':bool(obj.get('resume')),'saved_field_count':len(obj['fields']) if isinstance(obj.get('fields'),list) else None,'receipt':n.endswith('-receipt.enc'),'submission_diagnostic':n.endswith('-submission-diagnostic.enc'),'review_snapshot':n.endswith('/review-state.enc')}))
               except Exception:
                   print('CHECKPOINT_METADATA_UNAVAILABLE')
-          # Match private log lines against static print/logger literals in the
-          # original engine, without emitting the log or any literal content.
           import ast
           source=zipfile.ZipFile('private-data/runner/engine-source.zip')
-          allowed={'company_fill.py','resume_tailer.py','resume_integration.py','src/application/common/cloud_checkpoint.py','src/application/ats/runner.py','src/application/common/ai_form_engine.py','tools/event_preview_worker.py','gemini_client.py'}
           static=[]
           for name in source.namelist():
-              if name not in allowed and not (name.endswith('.py') and re.search(r'(^|/)(?:gemini|resume|tailor)[^/]*\.py):
+              if not name.endswith('.py') or not any(x in name.lower() for x in ('resume','tailor','gemini','company_fill','ats/runner','event_preview_worker','cloud_checkpoint','ai_form_engine')):
                   continue
-              try:
-                  tree=ast.parse(source.read(name).decode('utf-8'))
-              except (SyntaxError,UnicodeError):
-                  continue
+              try: tree=ast.parse(source.read(name).decode('utf-8'))
+              except (SyntaxError,UnicodeError): continue
               for n in ast.walk(tree):
-                  if not isinstance(n,ast.Call):continue
-                  if not (isinstance(n.func,ast.Name) and n.func.id=='print' or isinstance(n.func,ast.Attribute) and n.func.attr in ('info','warning','debug','error','exception')):
-                      continue
-                  if not n.args:continue
+                  if not isinstance(n,ast.Call) or not n.args:continue
+                  if not (isinstance(n.func,ast.Name) and n.func.id=='print' or isinstance(n.func,ast.Attribute) and n.func.attr in ('info','warning','debug','error','exception')):continue
                   arg=n.args[0]
                   fragments=[arg.value] if isinstance(arg,ast.Constant) and isinstance(arg.value,str) else [v.value for v in arg.values if isinstance(v,ast.Constant) and isinstance(v.value,str)] if isinstance(arg,ast.JoinedStr) else []
                   for s in fragments:
-                      if len(s.strip())>=12:
-                          static.append((s.strip(),name,n.lineno))
+                      if len(s.strip())>=12:static.append((s.strip(),name,n.lineno))
           for i,line in enumerate(raw.splitlines(),1):
               matches=[(len(s),name,no) for s,name,no in static if s in line]
               if matches:
                   _,name,no=max(matches)
                   print('LOG_SOURCE_MATCH',json.dumps({'log_line':i,'source':name,'source_line':no}))
-          # Known status labels, never field content.
-          for n in paths[:20]:
-              try:
-                  obj=json.loads(f.decrypt(z.read(n)))
-                  if not isinstance(obj,dict):continue
-                  labels={k:v for k,v in obj.items() if k in ('state','status','phase','stage','step','last_stage','last_state') and isinstance(v,str) and re.fullmatch('[A-Z_]{3,40}',v)}
-                  print('CHECKPOINT_STATUS_LABELS',json.dumps(labels))
-              except Exception:pass
-          print('READ_ONLY_COMPLETE')
-          PY
-,name,re.I)):
-                  continue
-              try:
-                  tree=ast.parse(source.read(name).decode('utf-8'))
-              except (SyntaxError,UnicodeError):
-                  continue
-              for n in ast.walk(tree):
-                  if not isinstance(n,ast.Call):continue
-                  if not (isinstance(n.func,ast.Name) and n.func.id=='print' or isinstance(n.func,ast.Attribute) and n.func.attr in ('info','warning','debug','error','exception')):
-                      continue
-                  if not n.args:continue
-                  arg=n.args[0]
-                  fragments=[arg.value] if isinstance(arg,ast.Constant) and isinstance(arg.value,str) else [v.value for v in arg.values if isinstance(v,ast.Constant) and isinstance(v.value,str)] if isinstance(arg,ast.JoinedStr) else []
-                  for s in fragments:
-                      if len(s.strip())>=12:
-                          static.append((s.strip(),name,n.lineno))
-          for i,line in enumerate(raw.splitlines(),1):
-              matches=[(len(s),name,no) for s,name,no in static if s in line]
-              if matches:
-                  _,name,no=max(matches)
-                  print('LOG_SOURCE_MATCH',json.dumps({'log_line':i,'source':name,'source_line':no}))
-          # Known status labels, never field content.
           for n in paths[:20]:
               try:
                   obj=json.loads(f.decrypt(z.read(n)))
