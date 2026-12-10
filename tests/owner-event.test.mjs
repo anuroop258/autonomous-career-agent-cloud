@@ -248,3 +248,27 @@ test('uncertain original browser can be inspected without resetting or resuming 
  assert.deepEqual(f.db.prepare('SELECT state,outcome,stop_requested,attempt,lease FROM event_application_tasks WHERE task_id=?').get(f.id),before);
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM event_submission_intents').get().n,0);
 });
+
+
+test("fill-only master starts with submission off and preserves the daily cap and uncertainty fence",async()=>{
+ const f=fixture();
+ for(const file of ["020_submission_intents","021_continuous_dispatch","022_owner_url_dispatch_scope","023_submission_execution_fence"])f.db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ f.db.exec("CREATE TABLE tasks(status TEXT)");
+ const body={action:"start_fill_only"};
+ const policy=()=>f.db.prepare("SELECT enabled,daily_cap FROM event_submission_policy").get();
+ const control=()=>f.db.prepare("SELECT enabled FROM event_automation_control").get().enabled;
+ assert.equal((await f.call(body,"bad")).status,401);
+ assert.equal((await f.call(body)).status,409);
+ Object.assign(f.env,{EVENT_CONTINUOUS_WAKE_ENABLED:"1",EVENT_AUTO_SUBMIT_ENABLED:"0",GH_REPO_OWNER:"anuroop258",GH_REPO_NAME:"autonomous-career-agent-cloud",GH_DISPATCH_TOKEN:"fixture",CONTINUOUS_DAILY_RUN_CAP:"5"});
+ assert.equal((await f.call({...body,confirm_submit:true})).status,400);
+ f.db.prepare("UPDATE event_submission_policy SET enabled=1,daily_cap=5").run();
+ f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,stop_requested) VALUES('unresolved','j','{}','h','UNKNOWN_OUTCOME',1,1,'continuous',0)").run();
+ assert.equal((await f.call(body)).status,409);
+ assert.equal(control(),0);assert.equal(policy().enabled,1);
+ // Keep the uncertain vacancy in the ledger, marked isolated as it would be in production.
+ f.db.prepare("UPDATE event_application_tasks SET stop_requested=1 WHERE task_id='unresolved'").run();
+ const r=await f.call(body);assert.equal(r.status,200);
+ const result=await r.json();assert.equal(result.enabled,true);assert.equal(result.submission_enabled,false);
+ assert.equal(control(),1);assert.equal(policy().enabled,0);assert.equal(policy().daily_cap,5);
+ assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='unresolved'").get().state,"UNKNOWN_OUTCOME");
+});
