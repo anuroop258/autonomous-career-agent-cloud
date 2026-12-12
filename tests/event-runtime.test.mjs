@@ -126,3 +126,34 @@ test('scoped poll reads one original dispatch and never invokes another browser'
  const completed=await poll();assert.equal(completed.status,200);const value=await completed.json();assert.equal(value.outcome,'CDP_UNAVAILABLE');assert.equal(value.private_bundle,'encrypted-fixture');
  allowed=false;assert.equal((await poll()).status,409);assert.equal(reads,2);
 });
+
+
+test('scoped failure evidence survives dispatch finish without changing task or granting submission',async(t)=>{
+ const f=reviewFixture(),db=f.db;
+ const dispatch='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',run='123';
+ const task='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ db.prepare("UPDATE event_application_tasks SET task_id=?,state='ACTION_REQUIRED',outcome='QUESTION_UNRESOLVED' WHERE task_id='original'").run(task);
+ db.prepare("INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,workflow_run_id,scope,task_id) VALUES(?,'invoking',1,1,?,'manual',?)").run(dispatch,run,task);
+ const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>db.prepare(sql).get(...args)||null,run:async()=>({success:true,meta:db.prepare(sql).run(...args)})});
+ const e={...env(),DB:{prepare:sql=>wrap(sql)}};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(url,'https://fixture.up.railway.app/execute-result/'+dispatch);
+  assert.notEqual(options.method,'POST');
+  return Response.json({task_id:task,status:'ACTION_REQUIRED',outcome:'QUESTION_UNRESOLVED',applications_submitted:0,dispatch_submission_enabled:true,
+   worker_stage:'question_fill',failure_reason:'TIMEOUT_AT_QUESTION_FILL',field_failure:{field_label:'Country code',control_type:'combobox',source_file:'src/application/common/ai_form_engine.py',source_function:'fill_safe_fields',source_line:4171,error_type:'TimeoutError',answer:'private fixture'},engine_trace:{frames:[{file:'src/application/ats/state.py',line:76}]}})
+ });
+ const response=await onRequestGet({env:e,request:new Request('https://site.example/api/worker/event-runtime?dispatch_id='+dispatch+'&workflow_run_id='+run)});
+ assert.equal(response.status,200);
+ const diag=(await response.json()).field_failure;
+ assert.equal(diag.field_label,'Country code');assert.equal(diag.answer,undefined);
+ const before=JSON.parse(db.prepare("SELECT result FROM event_continuous_dispatch WHERE dispatch_id=?").get(dispatch).result);
+ assert.equal(before.failure_diagnostic.failure_reason,'TIMEOUT_AT_QUESTION_FILL');
+ const {handle}=await import('../functions/_lib/continuous_dispatch.js');
+ const finish=await handle({env:e,request:new Request('https://site.example/api',{method:'POST',body:JSON.stringify({action:'finish',dispatch_id:dispatch,workflow_run_id:run,result:'blocked'})})},'worker');
+ assert.equal(finish.status,200);
+ const after=JSON.parse(db.prepare("SELECT result FROM event_continuous_dispatch WHERE dispatch_id=?").get(dispatch).result);
+ assert.equal(after.ack,'review_required');assert.deepEqual(after.failure_diagnostic,before.failure_diagnostic);
+ assert.equal(db.prepare("SELECT outcome FROM event_application_tasks WHERE task_id=?").get(task).outcome,'QUESTION_UNRESOLVED');
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM event_submission_intents').get().n,0);
+ db.close();
+});

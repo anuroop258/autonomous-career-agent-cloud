@@ -1,4 +1,4 @@
-import {engineDiagnostic,verificationDiagnostic} from '../../_lib/engine_diagnostic.js';
+import {engineDiagnostic,verificationDiagnostic,failureDiagnostic} from '../../_lib/engine_diagnostic.js';
 import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.js';
 // Existing integration-key protection comes from _middleware. This is fill-only.
 import {handle,normalize} from '../../_lib/event_delivery_preview.js';
@@ -83,7 +83,15 @@ async function providerResult(env,result,submissionEnabled){
   const receipt=submissionEnabled&&result.applications_submitted===1&&result.outcome==='SUBMITTED'&&result.status==='SUBMITTED'&&typeof result.task_id==='string'&&result.private_bundle?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND state='CONFIRMED'").bind(result.task_id).first():null;
   const submitted=receipt?.state==='CONFIRMED';
   const uncertain=result.applications_submitted!==0&&!submitted;
-  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),...failureDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+}
+async function recordDispatchFailure(env,dispatch,run,result){
+ const diagnostic=failureDiagnostic(result);
+ if(!diagnostic||['SUBMITTED','ALREADY_APPLIED'].includes(result?.outcome))return;
+ const task=typeof result?.task_id==='string'&&/^[a-f0-9-]{36}$/.test(result.task_id)?result.task_id:null;
+ try{
+  await env.DB.prepare("UPDATE event_continuous_dispatch SET result=? WHERE dispatch_id=? AND workflow_run_id=? AND state='invoking' AND (? IS NULL OR task_id=?)").bind(JSON.stringify({ack:'provider_failure_observed',failure_diagnostic:diagnostic}),dispatch,run,task,task).run();
+ }catch{} // Diagnostics must not change the authoritative submission outcome.
 }
 async function pollDispatch(env,query){
  const dispatch=query.searchParams.get('dispatch_id'),run=query.searchParams.get('workflow_run_id');
@@ -93,11 +101,13 @@ async function pollDispatch(env,query){
  const r=await fetch(runtime(env)+'/execute-result/'+dispatch,{redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RAILWAY_RUNNER_API_KEY}});
  if(r.status===202)return reply({status:'RUNNING'},202);
  if(!r.ok){
-  let diagnostic={};try{const d=await r.json();if(d?.error_type==='TimeoutError'){diagnostic.worker_error_type='TimeoutError';if(typeof d.worker_stage==='string'&&/^(initializing|restoring_private_state|private_file_preflight|loading_original_worker|claiming_task|checking_history|independent_verification|starting_browser|original_fill_worker|waiting_for_human|resuming_original_tab|capturing_browser_session|measuring_resources|stopping_browser_before_snapshot|encrypting_private_state|returning_result|final_form_check|reserving_intent|click_authorization|final_recheck|submit_click|employer_response|receipt_persistence|receipt_acknowledgement|receipt_confirmed|unavailable)$/.test(d.worker_stage))diagnostic.worker_stage=d.worker_stage;}}catch{}
-  return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically',upstream_status:r.status,...diagnostic},502);
+  let diagnostic=null;try{diagnostic=failureDiagnostic(await r.json());}catch{}
+  if(diagnostic)await recordDispatchFailure(env,dispatch,run,diagnostic);
+  return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; inspect the original attempt',upstream_status:r.status,...diagnostic},502);
  }
  const result=await r.json();
  if(typeof result.dispatch_submission_enabled!=='boolean')return reply({status:'UNKNOWN_OUTCOME',detail:'Provider acknowledgement unavailable; do not retry automatically'},502);
+ await recordDispatchFailure(env,dispatch,run,result);
  return await providerResult(env,result,result.dispatch_submission_enabled);
 }
 async function timeoutAudit(env,dispatch){

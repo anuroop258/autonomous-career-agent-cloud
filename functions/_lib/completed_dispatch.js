@@ -20,7 +20,7 @@ export async function reconcileCompletedDispatch(env,fetcher=fetch,t=Math.floor(
   // Successful bootstrap exit proves encrypted-state persistence. A failed run,
   // missing acknowledgement or an intent is insufficient evidence for release.
   if(String(run.id)!==String(d.workflow_run_id)||run.status!=='completed'||run.conclusion!=='success'||run.event!=='workflow_dispatch'||run.display_title!=='Continuous fill '+d.dispatch_id||run.repository?.full_name!=='anuroop258/autonomous-career-agent-cloud')return await isolateEndedApplication(env,fetcher,t);
-  const row=await env.DB.prepare(`UPDATE event_continuous_dispatch SET state='finished',result='verified_terminal_callback_recovered',updated_at=?
+  const row=await env.DB.prepare(`UPDATE event_continuous_dispatch SET state='finished',result=CASE WHEN json_valid(result) THEN json_set(result,'$.ack','verified_terminal_callback_recovered') ELSE 'verified_terminal_callback_recovered' END,updated_at=?
    WHERE dispatch_id=? AND workflow_run_id=? AND state=? AND updated_at=?
    AND dispatch_id IN (SELECT dispatch_id FROM (${completedDispatchCandidates})) RETURNING dispatch_id`).bind(t,d.dispatch_id,d.workflow_run_id,d.state,d.updated_at,t-180).first();
   return Boolean(row);
