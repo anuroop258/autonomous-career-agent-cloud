@@ -130,7 +130,7 @@ export async function handle({request,env},role){
    return row?response({ok:true}):response({detail:'Reservation not authorized'},409);
   }
   if(b.action==='finish'&&['finished','blocked'].includes(b.result)){
-   const row=await db.prepare("UPDATE event_continuous_dispatch SET state=?,result=?,updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state IN ('running','invoking') RETURNING dispatch_id,scope").bind(b.result,b.result==='finished'?'verified_fill_only_ack':'review_required',t,b.dispatch_id,b.workflow_run_id).first();
+   const row=await db.prepare("UPDATE event_continuous_dispatch SET state=?,result=CASE WHEN json_valid(result) THEN json_set(result,'$.ack',?) ELSE ? END,updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state IN ('running','invoking') RETURNING dispatch_id,scope").bind(b.result,b.result==='finished'?'verified_fill_only_ack':'review_required',b.result==='finished'?'verified_fill_only_ack':'review_required',t,b.dispatch_id,b.workflow_run_id).first();
    if(!row)return response({detail:'Reservation not active'},409);
    // Wake only after the original workflow has persisted private state and confirmed a terminal result.
    // Ambiguous results retain the existing blocked reservation and never launch another vacancy.
