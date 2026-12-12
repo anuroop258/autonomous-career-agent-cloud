@@ -80,26 +80,30 @@ jobs:
           print('MARKER_COUNTS',json.dumps({k:sum(k in h for _,h in sequence) for k in markers},sort_keys=True))
           print('LAST_MARKERS',json.dumps(sequence[-35:]))
           print('RAW_LINE_COUNT',len(raw.splitlines()))
-          # Report only schema, bounded reason labels, and counts. Never print raw answers.
-          match=raw.rsplit('COMPANY SITE RESULT',1)
-          if len(match)==2:
-              try:
-                  result=json.JSONDecoder().raw_decode(match[1].lstrip())[0]
-                  print('FORM_RESULT',json.dumps({k:result.get(k) for k in ('ats','status','fields_filled','resume_uploaded','unresolved_count','required_ok') if isinstance(result.get(k),(str,int,bool))}))
-                  for k,v in result.items():
-                      if isinstance(v,list):
-                          print('RESULT_LIST_SCHEMA',json.dumps({'key':k,'length':len(v),'item_keys':sorted({x for item in v if isinstance(item,dict) for x in item})}))
-                          if k in ('unresolved_questions','unresolved','failures','answer_audit'):
-                              for item in v[:30]:
-                                  if not isinstance(item,dict):continue
-                                  safe={x:y for x,y in item.items() if x in ('reason','semantic','type','status','source','field_type','kind','confidence','required') and (type(y) in (int,float,bool) or isinstance(y,str) and re.fullmatch('[A-Za-z_0-9-]{1,60}',y))}
-                                  # Only classify public question labels; avoid leaking values.
-                                  label=' '.join(str(item.get(x,'')) for x in ('question','label','field'))
-                                  patterns={'work_auth':r'authoriz|sponsor|visa','location':r'location|relocat|based|city','experience':r'experience|years|intern','education':r'graduat|degree|university|college|cgpa','notice':r'notice|join|available','compensation':r'salary|ctc|compensation','why':r'why|interest|motivat','links':r'github|portfolio|linkedin','identity':r'name|phone|email','eligibility':r'eligible|willing|agree|consent','skills':r'skill|technolog|program|language','narrative':r'describe|tell us|project|achievement'}
-                                  safe['categories']=[k for k,p in patterns.items() if re.search(p,label,re.I)]
-                                  print('UNRESOLVED_META',json.dumps(safe))
-              except Exception as e:print('RESULT_PARSE',type(e).__name__)
-
+          # Existing CLI prints a human-readable summary, not necessarily JSON.
+          # Emit only public employer question labels and redacted provider status.
+          for i,line in enumerate(raw.splitlines(),1):
+              if i<21:continue
+              line=re.sub(r'(?i)https?://\S+','[URL]',line)
+              line=re.sub(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}','[EMAIL]',line)
+              line=re.sub(r'\b\d{7,}\b','[NUMBER]',line)
+              line=re.sub(r'(?i)(api[_ -]?key|token|password|secret)\s*[:=]\s*\S+',r'\1=[REDACTED]',line)
+              # Do not emit filled values, arbitrary response text, or paths.
+              if re.search(r'(?i)filled|answer\s*[:=]|value\s*[:=]|resume|profile|browser|\bname\b|\bphone\b',line):
+                  print('FORM_LINE',i,'REDACTED',json.dumps([k for k,p in markers.items() if re.search(p,line,re.I)]))
+              elif re.search(r'(?i)unresolved|skipp|reason|question|gemini|provider|confidence|select|field|status|radio|dropdown|mandatory|required',line):
+                  print('FORM_LINE',i,line[:350])
+          # Read actual code surrounding the matched question-filling log statements.
+          source=zipfile.ZipFile('private-data/runner/engine-source.zip')
+          for file,lo,hi in [('src/application/common/ai_form_engine.py',4260,4345),('src/application/common/ai_form_engine.py',1770,1815),('src/application/common/company_fill.py',550,585)]:
+              lines=source.read(file).decode().splitlines()
+              for i in range(lo-1,min(hi,len(lines))):print('SOURCE',file,i+1,lines[i])
+          for file in source.namelist():
+              if file.endswith('.py') and ('reasoner' in file or 'gemini' in file or file.endswith('ai_form_engine.py')):
+                  lines=source.read(file).decode().splitlines()
+                  for i,line in enumerate(lines):
+                      if re.search(r'GEMINI_ENABLED|GEMINI_API_KEY|def _.*reason|def .*provider|reasoner\.reason|confidence_advisory|def fill_dynamic_fields_safely',line):
+                          print('REASON_SOURCE',file,i+1,line[:250])
           print('EXACT_FILL_STAGES',json.dumps([[i,l.strip()] for i,l in enumerate(raw.splitlines(),1) if re.fullmatch(r'ATS_FILL_STAGE [A-Z_]{3,50}',l.strip())]))
           paths=[n for n in z.namelist() if n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('.enc')]
           print('CHECKPOINT_COUNT',len(paths))
