@@ -35,7 +35,7 @@ export async function isolateEndedApplication(env,fetcher=fetch,t=Math.floor(Dat
    // Expired lease + terminated workflow: this permit can never arm another click.
    // Preserve its identity, armed timestamp, receipt evidence and unique constraints.
    env.DB.prepare("UPDATE event_submission_intents SET state='UNCERTAIN',updated_at=? WHERE task_id=? AND state='RESERVED'").bind(t,d.task_id),
-   env.DB.prepare("UPDATE event_continuous_dispatch SET state='finished',result='application_isolated_no_retry',updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state=? AND updated_at=?").bind(t,d.dispatch_id,d.workflow_run_id,d.dispatch_state,d.dispatch_updated)
+   env.DB.prepare("UPDATE event_continuous_dispatch SET state='finished',result=CASE WHEN json_valid(result) THEN json_set(result,'$.ack','application_isolated_no_retry') ELSE 'application_isolated_no_retry' END,updated_at=? WHERE dispatch_id=? AND workflow_run_id=? AND state=? AND updated_at=?").bind(t,d.dispatch_id,d.workflow_run_id,d.dispatch_state,d.dispatch_updated)
   ]);
   return result.length===4&&result.every(r=>r.success)&&result[3].meta?.changes===1;
  }catch{return false;} // Unverifiable worker status never releases the shared lane.
