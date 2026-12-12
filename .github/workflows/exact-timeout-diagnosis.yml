@@ -80,30 +80,29 @@ jobs:
           print('MARKER_COUNTS',json.dumps({k:sum(k in h for _,h in sequence) for k in markers},sort_keys=True))
           print('LAST_MARKERS',json.dumps(sequence[-35:]))
           print('RAW_LINE_COUNT',len(raw.splitlines()))
-          # Existing CLI prints a human-readable summary, not necessarily JSON.
-          # Emit only public employer question labels and redacted provider status.
+          # Exact saved log: only typed event identifiers and reason codes, no answer text.
           for i,line in enumerate(raw.splitlines(),1):
-              if i<21:continue
-              line=re.sub(r'(?i)https?://\S+','[URL]',line)
-              line=re.sub(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}','[EMAIL]',line)
-              line=re.sub(r'\b\d{7,}\b','[NUMBER]',line)
-              line=re.sub(r'(?i)(api[_ -]?key|token|password|secret)\s*[:=]\s*\S+',r'\1=[REDACTED]',line)
-              # Do not emit filled values, arbitrary response text, or paths.
-              if re.search(r'(?i)filled|answer\s*[:=]|value\s*[:=]|resume|profile|browser|\bname\b|\bphone\b',line):
-                  print('FORM_LINE',i,'REDACTED',json.dumps([k for k,p in markers.items() if re.search(p,line,re.I)]))
-              elif re.search(r'(?i)unresolved|skipp|reason|question|gemini|provider|confidence|select|field|status|radio|dropdown|mandatory|required',line):
-                  print('FORM_LINE',i,line[:350])
-          # Read actual code surrounding the matched question-filling log statements.
+              if not 21<=i<=39:continue
+              event=re.match(r'[A-Za-z_][A-Za-z0-9_ -]{0,70}(?=:)',line.strip())
+              codes=re.findall(r"\b(?:semantic|reason|source|status|provider|error|kind|type|confidence)=['\"]?([A-Za-z0-9_.-]+)",line)
+              print('EXACT_EVENT',i,event.group(0) if event else 'other',json.dumps(codes))
+          match=re.search(r'COMPANY SITE RESULT\s*=*\s*(\{)',raw)
+          if match:
+              result=json.JSONDecoder().raw_decode(raw[match.start(1):])[0]
+              print('FORM_RESULT',json.dumps({k:v for k,v in result.items() if k in ('ats','status','fields_filled','resume_uploaded','unresolved_count','required_ok')}))
+              print('RESULT_KEYS',json.dumps(list(result)))
+              for k,v in result.items():
+                  if isinstance(v,list):print('RESULT_LIST',k,len(v))
           source=zipfile.ZipFile('private-data/runner/engine-source.zip')
-          for file,lo,hi in [('src/application/common/ai_form_engine.py',4260,4345),('src/application/common/ai_form_engine.py',1770,1815),('src/application/common/company_fill.py',550,585)]:
+          for file,lo,hi in [('src/application/common/ai_form_engine.py',3407,3695),('profile_reasoner.py',1,115),('profile_reasoner.py',470,570)]:
               lines=source.read(file).decode().splitlines()
               for i in range(lo-1,min(hi,len(lines))):print('SOURCE',file,i+1,lines[i])
-          for file in source.namelist():
-              if file.endswith('.py') and ('reasoner' in file or 'gemini' in file or file.endswith('ai_form_engine.py')):
-                  lines=source.read(file).decode().splitlines()
-                  for i,line in enumerate(lines):
-                      if re.search(r'GEMINI_ENABLED|GEMINI_API_KEY|def _.*reason|def .*provider|reasoner\.reason|confidence_advisory|def fill_dynamic_fields_safely',line):
-                          print('REASON_SOURCE',file,i+1,line[:250])
+          # Inspect only key presence, not values, in the exact persisted private state.
+          for n in z.namelist():
+              if n.endswith('.env') or n.endswith('profile.json'):
+                  data=z.read(n).decode('utf-8','replace')
+                  if n.endswith('.env'):
+                      print('CONFIG_PRESENCE',json.dumps({k:bool(re.search(r'(?m)^'+k+r'\s*=\s*[^\s#]+',data)) for k in ('GEMINI_API_KEY','GEMINI_ENABLED','GEMINI_RESUME_API_KEY','OPENAI_API_KEY')}))
           print('EXACT_FILL_STAGES',json.dumps([[i,l.strip()] for i,l in enumerate(raw.splitlines(),1) if re.fullmatch(r'ATS_FILL_STAGE [A-Z_]{3,50}',l.strip())]))
           paths=[n for n in z.namelist() if n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('.enc')]
           print('CHECKPOINT_COUNT',len(paths))
