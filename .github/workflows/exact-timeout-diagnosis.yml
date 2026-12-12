@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: anuroop258/autonomous-career-agent-private-data
-          ref: 93227eea746a09104d3a39bd5e901144ce9afd66
+          ref: 22c74df280f4180c35958b7f7357d8bde32ce60e
           token: ${{ secrets.CAREER_AGENT_DATA_TOKEN }}
           path: private-data
           persist-credentials: false
@@ -30,8 +30,8 @@ jobs:
           import io,json,os,re,zipfile,urllib.request,urllib.error
           from pathlib import Path
           from cryptography.fernet import Fernet
-          task='2ec8f61f-facb-4649-8447-0598f64f9811'
-          dispatch='0502d604-60de-4851-be7e-4193d766f2c1'
+          task='25ba6d3a-3d9e-42e9-8303-c8a0f8fba025'
+          dispatch='322da2ab-d25f-47a1-b1cd-5eb3c2006051'
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs):return None
           try:
@@ -40,7 +40,7 @@ jobs:
                   d=json.loads(res.read(20000))
               assert d.get('mode')=='read_only_timeout_audit'
               row=d['record']
-              assert row['task_id']==task and str(row['workflow_run_id'])=='49006192128'
+              assert row['task_id']==task and str(row['workflow_run_id'])=='49008115907'
               states={'BLOCKED','TIMEOUT','UNKNOWN_OUTCOME','SUBMISSION_UNCERTAIN','CONFIRMED','RESERVED','UNCERTAIN','SUBMITTED','finished','blocked','running','invoking','accepted','dispatching'}
               print('EXACT_LEDGER',json.dumps({k:(row.get(k) if row.get(k) in states else None) for k in ('dispatch_state','task_state','outcome','intent_state')}|{k:row.get(k) if type(row.get(k)) is int and row[k] in (0,1) else None for k in ('launch_started','click_authorized','receipt_confirmed')}))
           except Exception as e:
@@ -80,29 +80,32 @@ jobs:
           print('MARKER_COUNTS',json.dumps({k:sum(k in h for _,h in sequence) for k in markers},sort_keys=True))
           print('LAST_MARKERS',json.dumps(sequence[-35:]))
           print('RAW_LINE_COUNT',len(raw.splitlines()))
-          # Exact saved log: only typed event identifiers and reason codes, no answer text.
-          for i,line in enumerate(raw.splitlines(),1):
-              if not 21<=i<=39:continue
-              event=re.match(r'[A-Za-z_][A-Za-z0-9_ -]{0,70}(?=:)',line.strip())
-              codes=re.findall(r"\b(?:semantic|reason|source|status|provider|error|kind|type|confidence)=['\"]?([A-Za-z0-9_.-]+)",line)
-              print('EXACT_EVENT',i,event.group(0) if event else 'other',json.dumps(codes))
+          # Only emit typed statuses and event identifiers from retained private state.
           match=re.search(r'COMPANY SITE RESULT\s*=*\s*(\{)',raw)
           if match:
               result=json.JSONDecoder().raw_decode(raw[match.start(1):])[0]
-              print('FORM_RESULT',json.dumps({k:v for k,v in result.items() if k in ('ats','status','fields_filled','resume_uploaded','unresolved_count','required_ok')}))
-              print('RESULT_KEYS',json.dumps(list(result)))
-              for k,v in result.items():
-                  if isinstance(v,list):print('RESULT_LIST',k,len(v))
-          source=zipfile.ZipFile('private-data/runner/engine-source.zip')
-          for file,lo,hi in [('src/application/common/ai_form_engine.py',3407,3695),('profile_reasoner.py',1,115),('profile_reasoner.py',470,570)]:
-              lines=source.read(file).decode().splitlines()
-              for i in range(lo-1,min(hi,len(lines))):print('SOURCE',file,i+1,lines[i])
-          # Inspect only key presence, not values, in the exact persisted private state.
+              print('FORM_RESULT',json.dumps({k:v for k,v in result.items() if k in ('ats','status','fields_filled','resume_uploaded','unresolved_count','submission_confirmed','step','tab_preserved')}))
+          for i,line in enumerate(raw.splitlines(),1):
+              if re.search(r'(?i)receipt|submit|captcha|otp|handoff|gemini|provider|reasoner|question_fill',line):
+                  event=re.match(r'[A-Za-z_][A-Za-z0-9_ -]{0,70}(?=:)',line.strip())
+                  codes=re.findall(r"\b(?:semantic|reason|source|status|provider|error|kind|type|confidence)=['\"]?([A-Za-z0-9_.-]+)",line)
+                  states=re.findall(r'\b(?:CAPTCHA_REQUIRED|OTP_REQUIRED|SUBMISSION_UNCERTAIN|PENDING|CONFIRMED|APPLIED|SUBMITTED|ATS_RECEIPT_V7|QUESTION_UNRESOLVED|EMPLOYER_RESPONSE|FINAL_FORM_CHECK|CLICK_AUTHORIZATION|SUBMIT_CLICK|RECEIPT_PERSISTENCE|RECEIPT_ACKNOWLEDGEMENT)\b',line)
+                  print('EXACT_EVENT',i,event.group(0) if event else 'other',json.dumps(codes),json.dumps(states))
           for n in z.namelist():
-              if n.endswith('.env') or n.endswith('profile.json'):
-                  data=z.read(n).decode('utf-8','replace')
-                  if n.endswith('.env'):
-                      print('CONFIG_PRESENCE',json.dumps({k:bool(re.search(r'(?m)^'+k+r'\s*=\s*[^\s#]+',data)) for k in ('GEMINI_API_KEY','GEMINI_ENABLED','GEMINI_RESUME_API_KEY','OPENAI_API_KEY')}))
+              if task not in n or not n.endswith('.enc'):continue
+              try:
+                  obj=json.loads(f.decrypt(z.read(n)))
+                  if not isinstance(obj,dict):continue
+                  def summarize(o,depth=0):
+                      if depth>4:return None
+                      if isinstance(o,dict):
+                          return {k:summarize(v,depth+1) for k,v in o.items() if k in ('phase','stage','status','state','outcome','reason','kind','evidence_kind','confirmation_kind','receipt_kind','submission_confirmed','click_authorized','clicked','resume_uploaded','fields_filled','unresolved_count','error_type','result','events','diagnostic','submission','manual_challenge','challenge','decision','receipt','steps','confirmation','details','provider','ats')}
+                      if isinstance(o,list):return [summarize(x,depth+1) for x in o[-25:]]
+                      if type(o) in (int,bool):return o
+                      if isinstance(o,str) and re.fullmatch(r'[A-Za-z0-9_ -]{1,70}',o):return o
+                      return None
+                  print('RETAINED_META',n.rsplit('/',1)[-1],json.dumps(summarize(obj)))
+              except Exception:pass
           print('EXACT_FILL_STAGES',json.dumps([[i,l.strip()] for i,l in enumerate(raw.splitlines(),1) if re.fullmatch(r'ATS_FILL_STAGE [A-Z_]{3,50}',l.strip())]))
           paths=[n for n in z.namelist() if n.startswith('cloud_private/checkpoints/'+task+'/') and n.endswith('.enc')]
           print('CHECKPOINT_COUNT',len(paths))
