@@ -19,12 +19,12 @@ export function verificationDiagnostic(value){
  return out;
 }
 
-const operation=/^(?:initializing|restoring_private_state|private_file_preflight|loading_original_worker|claiming_task|checking_history|independent_verification|starting_browser|original_fill_worker|waiting_for_human|resuming_original_tab|capturing_browser_session|measuring_resources|stopping_browser_before_snapshot|encrypting_private_state|returning_result|final_form_check|reserving_intent|click_authorization|final_recheck|submit_click|employer_response|receipt_persistence|receipt_acknowledgement|receipt_confirmed|question_fill|question_fill_complete|model_wait_expired|final_gemini_scan|final_gemini_scan_complete|dedicated_entry|field_inventory|standard_fields|required_field_audit|unavailable)$/;
+const operation=/^(?:initializing|restoring_private_state|private_file_preflight|loading_original_worker|claiming_task|checking_history|independent_verification|starting_browser|original_fill_worker|waiting_for_human|resuming_original_tab|capturing_browser_session|measuring_resources|stopping_browser_before_snapshot|encrypting_private_state|returning_result|final_form_check|reserving_intent|click_authorization|final_recheck|submit_click|employer_response|receipt_persistence|receipt_acknowledgement|receipt_confirmed|question_fill|question_fill_complete|model_wait|model_wait_expired|final_gemini_scan|final_gemini_scan_complete|dedicated_entry|field_inventory|standard_fields|required_field_audit|unavailable)$/;
 export function failureDiagnostic(value){
  if(!value||typeof value!=='object')return null;
  const worker_stage=operation.test(value.worker_stage||'')?value.worker_stage:null;
  const code=value.failure_reason;
- const reason=typeof code==='string'&&(/^(?:POST_SUBMIT_(?:CAPTCHA_REQUIRED|OTP_REQUIRED|EMPLOYER_RESPONSE_TIMEOUT|VALIDATION_ERROR)|(?:FINAL_FORM_CHECK|CLICK_AUTHORIZATION|FINAL_RECHECK|SUBMIT_CLICK|EMPLOYER_RESPONSE|RECEIPT_PERSISTENCE|RECEIPT_ACKNOWLEDGEMENT)_[A-Za-z]{1,40}(?:Error|Exception))$/.test(code)||worker_stage&&code==='TIMEOUT_AT_'+worker_stage.toUpperCase())?code:null;
+ const reason=typeof code==='string'&&(/^(?:POST_SUBMIT_(?:CAPTCHA_REQUIRED|OTP_REQUIRED|EMPLOYER_RESPONSE_TIMEOUT|VALIDATION_ERROR)|(?:FINAL_FORM_CHECK|CLICK_AUTHORIZATION|FINAL_RECHECK|SUBMIT_CLICK|EMPLOYER_RESPONSE|RECEIPT_PERSISTENCE|RECEIPT_ACKNOWLEDGEMENT)_[A-Za-z]{1,40}(?:Error|Exception))$/.test(code)||code==='LOCAL_ATS_LEASE_LOST'||worker_stage&&['TIMEOUT_AT_','RECOVERABLE_ERROR_AT_','FORM_ERROR_AT_'].some(prefix=>code===prefix+worker_stage.toUpperCase()))?code:null;
  const error_type=/^[A-Za-z_]{1,60}(?:Error|Exception)$/.test(value.worker_error_type||value.error_type||'')?value.worker_error_type||value.error_type:null;
  const field=fieldDiagnostic(value.field_failure);
  const frames=engineDiagnostic(value).engine_trace.frames;
