@@ -178,5 +178,11 @@ jobs:
                       epoch=int(dt.timestamp()) if dt and dt.tzinfo else None
                       print('EXACT_RESUME_TIME',json.dumps({'pdf_present':True,'creation_epoch':epoch,'seconds_after_tab':epoch-t0 if epoch and isinstance(t0,int) else None,'seconds_before_diagnostic':t1-epoch if epoch else None}))
                   except Exception:pass
+          source=zipfile.ZipFile('private-data/runner/engine-source.zip')
+          name='tools/event_preview_worker.py'
+          ls=source.read(name).decode().splitlines()
+          for i,line in enumerate(ls):
+              if re.search(r'def execute|os.environ|subprocess|heartbeat|CAREER_POST_CLICK|env=',line):
+                  for j in range(max(0,i-3),min(len(ls),i+5)):print('WORKER_SOURCE',j+1,ls[j])
           print('READ_ONLY_COMPLETE')
           PY
