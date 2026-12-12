@@ -1,4 +1,4 @@
-import {engineDiagnostic,verificationDiagnostic} from '../../_lib/engine_diagnostic.js';
+import {engineDiagnostic,verificationDiagnostic,failureDiagnostic} from '../../_lib/engine_diagnostic.js';
 import {matchesManualTarget,targetSchema} from '../../_lib/manual_job_identity.js';
 // Existing integration-key protection comes from _middleware. This is fill-only.
 import {handle,normalize} from '../../_lib/event_delivery_preview.js';
@@ -83,7 +83,7 @@ async function providerResult(env,result,submissionEnabled){
   const receipt=submissionEnabled&&result.applications_submitted===1&&result.outcome==='SUBMITTED'&&result.status==='SUBMITTED'&&typeof result.task_id==='string'&&result.private_bundle?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND state='CONFIRMED'").bind(result.task_id).first():null;
   const submitted=receipt?.state==='CONFIRMED';
   const uncertain=result.applications_submitted!==0&&!submitted;
-  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
+  return reply({status:uncertain?'UNKNOWN_OUTCOME':result.status,applications_submitted:result.applications_submitted??null,capture_warnings:result.capture_warnings||[],...engineDiagnostic(result),...failureDiagnostic(result),engine_error_types:result.engine_error_types||[],outcome:result.outcome||null,task_id:result.task_id||null,submission_confirmed:submitted,applications_enabled:submissionEnabled,verification_diagnostic:verificationDiagnostic(result.verification_diagnostic),provider_run_id:runIdValid(result.provider_run_id)?result.provider_run_id:null,provider_run_status:result.provider_run_status||null,provider_usage_total_usd:money(result.provider_usage_total_usd),elapsed_seconds:result.elapsed_seconds||null,sampled_process_tree_rss_mb:result.sampled_process_tree_rss_mb||null,private_bundle:result.private_bundle||null});
 }
 async function pollDispatch(env,query){
  const dispatch=query.searchParams.get('dispatch_id'),run=query.searchParams.get('workflow_run_id');
