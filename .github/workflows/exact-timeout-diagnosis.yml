@@ -118,5 +118,39 @@ jobs:
                   labels={k:v for k,v in obj.items() if k in ('state','status','phase','stage','step','last_stage','last_state') and isinstance(v,str) and re.fullmatch('[A-Z_]{3,40}',v)}
                   print('CHECKPOINT_STATUS_LABELS',json.dumps(labels))
               except Exception:pass
+          # Compare the exact retained checkpoint timestamp with the PDF creation
+          # timestamp, without printing a vacancy, resume path, or private content.
+          from datetime import datetime, timezone, timedelta
+          cp=None
+          for n in paths:
+              try:
+                  v=json.loads(f.decrypt(z.read(n)))
+                  if v.get('phase')=='ATS_TAB_SELECTED':cp=v;break
+              except Exception:pass
+          if cp:
+              t0=cp.get('updated_at')
+              t1=f.extract_timestamp(z.read(name)) if name in z.namelist() and name.endswith('diagnostics/'+task+'.enc') else f.extract_timestamp(z.read('cloud_private/diagnostics/'+task+'.enc'))
+              print('STAGE_TIME',json.dumps({'tab_selected_epoch':t0,'diagnostic_epoch':t1,'seconds_after_tab':t1-t0 if isinstance(t0,int) else None}))
+              for item in z.namelist():
+                  if not item.endswith('/job_metadata.json'):continue
+                  try:
+                      m=json.loads(z.read(item))
+                      if m.get('job_url')!=cp.get('original_url'):continue
+                      pdf=m.get('pdf','')
+                      if pdf not in z.namelist():continue
+                      blob=z.read(pdf)
+                      match=re.search(rb"/CreationDate\s*\(D:(\d{14})(Z|[+-]\d{2}'?\d{2}'?)?",blob)
+                      dt=None
+                      if match:
+                          dt=datetime.strptime(match[1].decode(),'%Y%m%d%H%M%S')
+                          offset=match[2] or b''
+                          if offset==b'Z':dt=dt.replace(tzinfo=timezone.utc)
+                          elif offset.startswith((b'+',b'-')):
+                              digits=offset[1:].replace(b"'",b"")
+                              sign=1 if offset[:1]==b'+' else -1
+                              dt=dt.replace(tzinfo=timezone(sign*timedelta(hours=int(digits[:2]),minutes=int(digits[2:]))))
+                      epoch=int(dt.timestamp()) if dt and dt.tzinfo else None
+                      print('EXACT_RESUME_TIME',json.dumps({'pdf_present':True,'creation_epoch':epoch,'seconds_after_tab':epoch-t0 if epoch and isinstance(t0,int) else None,'seconds_before_diagnostic':t1-epoch if epoch else None}))
+                  except Exception:pass
           print('READ_ONLY_COMPLETE')
           PY
