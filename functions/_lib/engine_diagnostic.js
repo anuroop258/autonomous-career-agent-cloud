@@ -26,6 +26,18 @@ export function failureDiagnostic(value){
  const code=value.failure_reason;
  const reason=typeof code==='string'&&(/^(?:POST_SUBMIT_(?:CAPTCHA_REQUIRED|OTP_REQUIRED|EMPLOYER_RESPONSE_TIMEOUT|VALIDATION_ERROR)|(?:FINAL_FORM_CHECK|CLICK_AUTHORIZATION|FINAL_RECHECK|SUBMIT_CLICK|EMPLOYER_RESPONSE|RECEIPT_PERSISTENCE|RECEIPT_ACKNOWLEDGEMENT)_[A-Za-z]{1,40}(?:Error|Exception))$/.test(code)||worker_stage&&code==='TIMEOUT_AT_'+worker_stage.toUpperCase())?code:null;
  const error_type=/^[A-Za-z_]{1,60}(?:Error|Exception)$/.test(value.worker_error_type||value.error_type||'')?value.worker_error_type||value.error_type:null;
- if(!worker_stage&&!reason&&!error_type)return null;
- return {worker_stage,failure_reason:reason,worker_error_type:error_type};
+ const field=fieldDiagnostic(value.field_failure);
+ const frames=engineDiagnostic(value).engine_trace.frames;
+ if(!worker_stage&&!reason&&!error_type&&!field&&!frames.length)return null;
+ return {worker_stage,failure_reason:reason,worker_error_type:error_type,field_failure:field,engine_trace:{frames}};
+}
+
+export function fieldDiagnostic(value){
+ if(!value||typeof value!=='object')return null;
+ const out={};
+ for(const k of ['field_index','source_line'])if(Number.isInteger(value[k])&&value[k]>0&&value[k]<=1000000)out[k]=value[k];
+ for(const k of ['operation','source_function','control_type','semantic','reason','error_type'])if(typeof value[k]==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(value[k]))out[k]=value[k];
+ if(files.has(value.source_file))out.source_file=value.source_file;
+ if(typeof value.field_label==='string')out.field_label=value.field_label.replace(/[^\s@]+@[^\s@]+|https?:\/\/\S+|\b\d{7,}\b/g,'[redacted]').replace(/\s+/g,' ').trim().slice(0,180);
+ return Object.keys(out).length?out:null;
 }
