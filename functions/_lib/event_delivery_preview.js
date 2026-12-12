@@ -182,6 +182,14 @@ export async function handle({request,env},role){
   }
   if(b.action==='pause_human'){
    if(!humanChallenges.has(b.outcome))return json({error:'Not a supported human challenge'},400);
+   if(b.post_click===true){
+    if(!['CAPTCHA_REQUIRED','OTP_REQUIRED'].includes(b.outcome))return json({error:'Unsupported post-click challenge'},400);
+    const row=await stmt(`UPDATE event_application_tasks SET outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=1 AND stop_requested=0
+     AND (outcome IS NULL OR outcome NOT LIKE 'HUMAN_%' OR outcome='HUMAN_RESUMING')
+     AND EXISTS(SELECT 1 FROM event_submission_intents i WHERE i.task_id=event_application_tasks.task_id AND i.lease=event_application_tasks.lease AND i.attempt=event_application_tasks.attempt AND i.state='RESERVED' AND i.armed_at IS NOT NULL)
+     RETURNING state,outcome`,'HUMAN_PAUSE:'+b.outcome,t,id,lease,t).first();
+    return json(row||{error:'Active armed submission lease required'},row?200:409);
+   }
    const r=await stmt("UPDATE event_application_tasks SET outcome=?,updated_at=? WHERE task_id=? AND lease=? AND state='CLAIMED' AND lease_until>? AND launch_started=1 AND stop_requested=0 AND (outcome IS NULL OR outcome NOT LIKE 'HUMAN_%') RETURNING state,outcome",'HUMAN_PAUSE:'+b.outcome,t,id,lease,t).first();
    return json(r||{error:'Human pause unavailable'},r?200:409);
   }

@@ -64,12 +64,19 @@ export async function onRequestPost({request,env}){
   if(b.action==='finish'){
    if(!validateEvidence(b)&&!(b.uncertain===true&&typeof b.task_id==='string'&&typeof b.lease==='string'&&typeof b.permit==='string'))return reply({detail:'Evidence required'},400);
    const i=await db.prepare('SELECT posting_identity,armed_at FROM event_submission_intents WHERE task_id=? AND lease=? AND permit=? AND state=\'RESERVED\'').bind(b.task_id,b.lease,b.permit).first();
-   if(!i)return reply({detail:'Reservation unavailable'},409);
+   // An acknowledged write may outlive its HTTP response. Match all evidence
+   // and the original permit before returning an existing acknowledgement.
+   async function replay(){
+    if(b.uncertain===true)return reply({detail:'Reservation unavailable'},409);
+    const prior=await db.prepare("SELECT state FROM event_submission_intents WHERE task_id=? AND lease=? AND permit=? AND state='CONFIRMED' AND posting_identity=? AND confirmation_kind=? AND evidence_sha256=?").bind(b.task_id,b.lease,b.permit,providerIdentity(b.observed_url),b.confirmation_kind,b.evidence_sha256).first();
+    return prior?reply({state:prior.state}):reply({detail:'Reservation unavailable'},409);
+   }
+   if(!i)return replay();
    // Confirmation pages may have different URLs; adapter must attest the bound vacancy
    // identity in observed_url, not a generic thank-you page.
    const confirmed=b.uncertain!==true&&Number.isInteger(i.armed_at)&&providerIdentity(b.observed_url)===i.posting_identity;
    const row=await db.prepare("UPDATE event_submission_intents SET state=?,confirmation_kind=?,evidence_sha256=?,updated_at=? WHERE task_id=? AND lease=? AND permit=? AND state='RESERVED' RETURNING state").bind(confirmed?'CONFIRMED':'UNCERTAIN',confirmed?b.confirmation_kind:null,confirmed?b.evidence_sha256:null,t,b.task_id,b.lease,b.permit).first();
-   return row?reply({state:row.state}):reply({detail:'Reservation unavailable'},409);
+   return row?reply({state:row.state}):replay();
   }
   return reply({detail:'Unsupported action'},400);
  }catch{return reply({detail:'Submission ledger unavailable; do not click or retry'},503);}
