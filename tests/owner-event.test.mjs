@@ -286,3 +286,37 @@ test("fill-only master starts with submission off and preserves the daily cap an
  assert.equal(control(),1);assert.equal(policy().enabled,0);assert.equal(policy().daily_cap,5);
  assert.equal(f.db.prepare("SELECT state FROM event_application_tasks WHERE task_id='unresolved'").get().state,"UNKNOWN_OUTCOME");
 });
+
+
+test("explicit URL fresh attempts retain history and never reopen a submitted or active attempt",async()=>{
+ const {queueOwnerUrls}=await import("../functions/_lib/owner_url_batch.js");
+ const url="https://job-boards.greenhouse.io/fixture/jobs/123";
+ for(const [state,outcome,launched,active,expected] of [
+  ["BLOCKED","JOB_REVERIFICATION_FAILED",0,false,"QUEUED"],
+  ["ACTION_REQUIRED","QUESTION_UNRESOLVED",1,false,"QUEUED"],
+  ["DRY_RUN_READY","READY_TO_SUBMIT",1,false,"QUEUED"],
+  ["ACTION_REQUIRED","ATS_REVIEW_READY",1,true,"PREVIOUS_ATTEMPT"],
+  ["UNKNOWN_OUTCOME","SUBMISSION_UNCERTAIN",1,false,"PREVIOUS_ATTEMPT"],
+  ["BLOCKED","SUBMITTED",1,false,"PREVIOUS_ATTEMPT"],
+  ["CLAIMED",null,1,true,"PREVIOUS_ATTEMPT"]
+ ]){
+  const f=fixture();
+  for(const file of ["020_submission_intents","021_continuous_dispatch","022_owner_url_dispatch_scope","023_submission_execution_fence"])f.db.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+  f.db.exec("CREATE TABLE tasks(status TEXT); CREATE TABLE applications(url TEXT,status TEXT)");
+  f.env.EVENT_OWNER_URL_BATCH_ENABLED="1";
+  const payload={source:"owner_url",target_url:url,job_url:url,owner_authorized_fill:true};
+  f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,attempt,lease_until,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("fixture","fixture-job",JSON.stringify(payload),"fixture-hash",state,1,1,"manual",outcome,launched,2,active?Math.floor(Date.now()/1000)+500:1,"fixture-lease");
+  const response=await queueOwnerUrls(f.env,[url],false);
+  assert.equal(response.status,202);
+  const data=await response.json();
+  assert.equal(data.results[0].state,expected);
+  const row=f.db.prepare("SELECT * FROM event_application_tasks").get();
+  assert.equal(row.attempt,2);
+  if(expected==="QUEUED"){
+   assert.equal(data.results[0].fresh_attempt,true);
+   assert.equal(row.state,"QUEUED");assert.equal(row.lease,null);assert.equal(row.launch_started,0);
+   assert.equal(row.resume_url,null);assert.equal(row.resume_lease,null);
+   assert.equal(JSON.parse(row.payload).prior_owner_attempts[0].outcome,outcome);
+  }else assert.equal(row.state,state);
+ }
+});
