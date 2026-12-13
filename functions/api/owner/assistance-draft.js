@@ -49,15 +49,14 @@ export async function onRequestPost({request,env}){
     SELECT task_id,lease,?,?,?,? FROM event_application_tasks WHERE task_id=? AND lease=? AND (state='ACTION_REQUIRED' OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT')) AND outcome=? AND launch_started=1 AND stop_requested=0
     ON CONFLICT(task_id) DO UPDATE SET lease=excluded.lease,saved_at=excluded.saved_at,expires_at=excluded.expires_at,nonce=excluded.nonce,ciphertext=excluded.ciphertext RETURNING task_id`).bind(t,t+86400,encrypted.nonce,encrypted.ciphertext,b.task_id,b.lease,b.reason).first();
    // Best effort housekeeping; no other application tables are changed.
-   try{await db.prepare('DELETE FROM assistance_drafts WHERE expires_at<=? OR NOT EXISTS(SELECT 1 FROM event_application_tasks t WHERE t.task_id=assistance_drafts.task_id AND (t.state=\'ACTION_REQUIRED\' OR (t.state=\'DRY_RUN_READY\' AND t.outcome=\'READY_TO_SUBMIT\')) AND t.lease=assistance_drafts.lease)').bind(t).run()}catch{}
+   try{await db.prepare('DELETE FROM assistance_drafts WHERE expires_at<=? OR NOT EXISTS(SELECT 1 FROM event_application_tasks t WHERE t.task_id=assistance_drafts.task_id AND t.lease=assistance_drafts.lease)').bind(t).run()}catch{}
    return r?reply({saved:true}):reply({detail:'No matching paused application'},409);
   }
   if(b.action==='read'&&owner&&Object.keys(b).length===2){
-   // Only a current action-required attempt is visible. No recovery across an
-   // uncertain submission or different lease.
+   // Owner inspection uses the same task and lease until the draft expires.
    const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='assistance_drafts'").first();
    if(!table)return reply({available:false});
-   const row=await db.prepare("SELECT d.lease,d.saved_at,d.expires_at,d.nonce,d.ciphertext FROM assistance_drafts d JOIN event_application_tasks t ON t.task_id=d.task_id AND t.lease=d.lease WHERE d.task_id=? AND d.expires_at>? AND (t.state='ACTION_REQUIRED' OR (t.state='DRY_RUN_READY' AND t.outcome='READY_TO_SUBMIT')) AND t.stop_requested=0").bind(b.task_id,t).first();
+   const row=await db.prepare("SELECT d.lease,d.saved_at,d.expires_at,d.nonce,d.ciphertext FROM assistance_drafts d JOIN event_application_tasks t ON t.task_id=d.task_id AND t.lease=d.lease WHERE d.task_id=? AND d.expires_at>?").bind(b.task_id,t).first();
    if(!row)return reply({available:false});
    return reply({available:true,saved_at:row.saved_at,expires_at:row.expires_at,fields:await open(env.RAILWAY_RUNNER_API_KEY,b.task_id,row)});
   }

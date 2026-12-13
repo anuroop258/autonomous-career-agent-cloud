@@ -32,7 +32,7 @@ export async function onRequestGet({request,env}){
   // Metadata only: a draft is available for the current attempt, not proof of submission.
   const draftIds=new Set();
   try{
-   const drafts=await env.DB.prepare("SELECT d.task_id FROM assistance_drafts d JOIN event_application_tasks t ON t.task_id=d.task_id AND t.lease=d.lease WHERE d.expires_at>? AND t.stop_requested=0 AND (t.state='ACTION_REQUIRED' OR (t.state='DRY_RUN_READY' AND t.outcome='READY_TO_SUBMIT'))").bind(Math.floor(Date.now()/1000)).all();
+   const drafts=await env.DB.prepare("SELECT d.task_id FROM assistance_drafts d JOIN event_application_tasks t ON t.task_id=d.task_id AND t.lease=d.lease WHERE d.expires_at>?").bind(Math.floor(Date.now()/1000)).all();
    for(const d of drafts.results||[])draftIds.add(d.task_id);
   }catch{} // Older deployments may not have created the draft table yet.
   const diagnostics=new Map();
