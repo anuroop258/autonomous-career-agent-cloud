@@ -43,7 +43,7 @@ export function normalizeBatch(values){
 const freshPrelaunch=new Set(['JOB_REVERIFICATION_FAILED','CDP_UNAVAILABLE','SOURCE_UNAVAILABLE','STALE_VERIFICATION','PRELAUNCH_LEASE_EXPIRED','RESUME_TAILORING_REQUIRED']);
 const freshBeforeSubmit=new Set(['QUESTION_UNRESOLVED','ATS_REVIEW_READY','READY_TO_SUBMIT','FORM_NOT_READY','ATS_SCOPE_UNRESOLVED','RESUME_REQUIRED','RESUME_UPLOAD_FAILED','RESUME_UPLOAD_UNVERIFIED','ATS_SUBMISSION_DISABLED','ATS_NAVIGATION_AMBIGUOUS','APPLY_BUTTON_NOT_FOUND','TARGET_VACANCY_MISMATCH','PROFILE_REQUIRED']);
 function freshEligible(row,url,now){
- if(row.origin!=='manual'||row.payload.source!=='owner_url'||row.payload.owner_authorized_fill!==true||row.payload.target_url!==url||row.stop_requested!==0)return false;
+ if(!Number.isInteger(row.attempt)||row.attempt>=3||row.origin!=='manual'||row.payload.source!=='owner_url'||row.payload.owner_authorized_fill!==true||row.payload.target_url!==url||row.stop_requested!==0)return false;
  if(row.lease_until!==null&&(!Number.isInteger(row.lease_until)||row.lease_until>now))return false;
  if(row.launch_started===0)return row.state==='BLOCKED'&&freshPrelaunch.has(row.outcome);
  return row.launch_started===1&&['BLOCKED','ACTION_REQUIRED','DRY_RUN_READY'].includes(row.state)&&freshBeforeSubmit.has(row.outcome);
@@ -84,7 +84,7 @@ export async function queueOwnerUrls(env,values,submit=false){
    delete p.parked_resume;
    const payload=JSON.stringify(p),hash=await sha(payload);
    const result=await db.prepare(`UPDATE event_application_tasks SET state='QUEUED',outcome=NULL,payload=?,payload_hash=?,lease=NULL,lease_until=NULL,retry_after=0,last_verified_at=NULL,resume_lease=NULL,resume_url=NULL,launch_started=0,updated_at=?
-    WHERE task_id=? AND payload_hash=? AND state=? AND outcome=? AND launch_started=? AND attempt=? AND stop_requested=0 AND origin='manual' AND (lease_until IS NULL OR lease_until<=?) AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1
+    WHERE task_id=? AND payload_hash=? AND state=? AND outcome=? AND launch_started=? AND attempt=? AND attempt<3 AND stop_requested=0 AND origin='manual' AND (lease_until IS NULL OR lease_until<=?) AND json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1
     AND NOT EXISTS(SELECT 1 FROM event_submission_intents WHERE task_id=event_application_tasks.task_id)
     AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE task_id=event_application_tasks.task_id AND state IN ('dispatching','accepted','running','invoking','blocked'))
     AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
