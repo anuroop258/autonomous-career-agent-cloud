@@ -203,7 +203,7 @@ export default function OperationalControls({password,tasks,native,portalSession
  {!displayEvent?.available?<p>Event queue not connected.</p>:history.length===0?<p>No matching recent tasks.</p>:<div style={{display:"grid",gap:12}}>{history.map(t=>{
    const live=t.state==="CLAIMED"&&!t.stop_requested;
    const retained=t.retained_browser?.available===true&&t.retained_browser.expires_at>Date.now()/1000&&(!t.stop_requested||t.outcome==='SUBMISSION_UNCERTAIN'||t.retained_browser?.reason==='BROWSER_RECOVERY_REQUIRED');
-   const hasDraft=t.draft_available===true&&!t.stop_requested;
+   const hasDraft=t.draft_available===true;
    const canResume=(reviewed(t)||parkedChallenge(t))&&retained&&t.retained_browser?.reason!=='BROWSER_RECOVERY_REQUIRED';
    const stage=t.outcome==="QUESTION_UNRESOLVED"?"Required application question needs your answer. Original form is only available if retained below.":t.outcome==="ATS_SCOPE_UNRESOLVED"?"Stopped at ATS scope verification. No verified filled application or submission.":t.outcome==="RESUME_TAILORING_REQUIRED"?"Stopped before form filling: tailored resume unavailable.":t.state==="UNKNOWN_OUTCOME"?"Outcome uncertain. Do not retry or submit this vacancy.":t.live_human_pause?"Paused for manual verification in the original browser.":reviewed(t)?"Form reached review; final submission is not confirmed.":live?(current?.task_id===t.task_id?c?.health?.find(h=>h.service==="worker"&&h.fresh&&h.state==="BUSY")?.detail||"Worker claimed this vacancy; detailed form steps not yet available.":"Worker claimed this vacancy."):"";
    return <article key={t.task_id} style={{border:"1px solid var(--border, #888)",borderRadius:8,padding:12,minWidth:0}} aria-label={t.title+" activity"}>
