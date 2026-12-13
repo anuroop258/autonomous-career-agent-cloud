@@ -42,12 +42,12 @@ export async function onRequestPost({request,env}){
  try{
   const db=env.DB,t=Math.floor(Date.now()/1000);
   if(b.action==='save'&&runner){
-   if(Object.keys(b).length!==5||!uuid(b.lease)||!reasons.has(b.reason)||!validate(b.fields)||enc.encode(JSON.stringify(b.fields)).length>40000)return reply({detail:'Invalid draft'},400);
+   if(Object.keys(b).length!==5||!uuid(b.lease)||!(reasons.has(b.reason)||b.reason==='ATTEMPT_SNAPSHOT')||!validate(b.fields)||enc.encode(JSON.stringify(b.fields)).length>40000)return reply({detail:'Invalid draft'},400);
    await db.prepare(schema).run();
    const encrypted=await seal(env.RAILWAY_RUNNER_API_KEY,b.task_id,b.lease,b.fields);
    const r=await db.prepare(`INSERT INTO assistance_drafts(task_id,lease,saved_at,expires_at,nonce,ciphertext)
-    SELECT task_id,lease,?,?,?,? FROM event_application_tasks WHERE task_id=? AND lease=? AND (state='ACTION_REQUIRED' OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT')) AND outcome=? AND launch_started=1 AND stop_requested=0
-    ON CONFLICT(task_id) DO UPDATE SET lease=excluded.lease,saved_at=excluded.saved_at,expires_at=excluded.expires_at,nonce=excluded.nonce,ciphertext=excluded.ciphertext RETURNING task_id`).bind(t,t+86400,encrypted.nonce,encrypted.ciphertext,b.task_id,b.lease,b.reason).first();
+    SELECT task_id,lease,?,?,?,? FROM event_application_tasks WHERE task_id=? AND lease=? AND launch_started=1 AND ((?='ATTEMPT_SNAPSHOT') OR ((state='ACTION_REQUIRED' OR (state='DRY_RUN_READY' AND outcome='READY_TO_SUBMIT')) AND outcome=? AND stop_requested=0))
+    ON CONFLICT(task_id) DO UPDATE SET lease=excluded.lease,saved_at=excluded.saved_at,expires_at=excluded.expires_at,nonce=excluded.nonce,ciphertext=excluded.ciphertext RETURNING task_id`).bind(t,t+86400,encrypted.nonce,encrypted.ciphertext,b.task_id,b.lease,b.reason,b.reason).first();
    // Best effort housekeeping; no other application tables are changed.
    try{await db.prepare('DELETE FROM assistance_drafts WHERE expires_at<=? OR NOT EXISTS(SELECT 1 FROM event_application_tasks t WHERE t.task_id=assistance_drafts.task_id AND t.lease=assistance_drafts.lease)').bind(t).run()}catch{}
    return r?reply({saved:true}):reply({detail:'No matching paused application'},409);
