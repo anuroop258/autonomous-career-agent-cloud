@@ -124,6 +124,18 @@ test("assistance draft is encrypted, owner-only, bound to challenged attempt and
  f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
  assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
  assert.equal((await call(save,runner)).status,409);
+ const snapshot={...save,reason:"ATTEMPT_SNAPSHOT",fields:[{label:"Experience",kind:"number",value:"2"}]};
+ assert.equal((await call(snapshot,auth)).status,403);
+ assert.equal((await call({...snapshot,lease:id},runner)).status,409);
+ for(const state of ["BLOCKED","UNKNOWN_OUTCOME","CANCELLED","DRY_RUN_READY"]){
+  f.db.prepare("UPDATE event_application_tasks SET state=? WHERE task_id=?").run(state,id);
+  assert.equal((await call(snapshot,runner)).status,200);
+  assert.deepEqual((await(await call(read,auth)).json()).fields,snapshot.fields);
+ }
+ f.db.prepare("UPDATE event_application_tasks SET launch_started=0 WHERE task_id=?").run(id);
+ assert.equal((await call(snapshot,runner)).status,409);
+ f.db.prepare("UPDATE event_application_tasks SET lease='different-attempt' WHERE task_id=?").run(id);
+ assert.deepEqual(await(await call(read,auth)).json(),{available:false});
 });
 
 
