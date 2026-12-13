@@ -305,13 +305,13 @@ test("explicit URL fresh attempts retain history and never reopen a submitted or
   f.db.exec("CREATE TABLE tasks(status TEXT); CREATE TABLE applications(url TEXT,status TEXT)");
   f.env.EVENT_OWNER_URL_BATCH_ENABLED="1";
   const payload={source:"owner_url",target_url:url,job_url:url,owner_authorized_fill:true};
-  f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,attempt,lease_until,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("fixture","fixture-job",JSON.stringify(payload),"fixture-hash",state,1,1,"manual",outcome,launched,4,active?Math.floor(Date.now()/1000)+500:1,"fixture-lease");
+  f.db.prepare("INSERT INTO event_application_tasks(task_id,job_key,payload,payload_hash,state,created_at,updated_at,origin,outcome,launch_started,attempt,lease_until,lease) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("fixture","fixture-job",JSON.stringify(payload),"fixture-hash",state,1,1,"manual",outcome,launched,2,active?Math.floor(Date.now()/1000)+500:1,"fixture-lease");
   const response=await queueOwnerUrls(f.env,[url],false);
   assert.equal(response.status,202);
   const data=await response.json();
   assert.equal(data.results[0].state,expected);
   const row=f.db.prepare("SELECT * FROM event_application_tasks").get();
-  assert.equal(row.attempt,4);
+  assert.equal(row.attempt,2);
   if(expected==="QUEUED"){
    assert.equal(data.results[0].fresh_attempt,true);
    assert.equal(row.state,"QUEUED");assert.equal(row.lease,null);assert.equal(row.launch_started,0);
