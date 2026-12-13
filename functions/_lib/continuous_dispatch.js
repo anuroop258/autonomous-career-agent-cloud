@@ -23,7 +23,8 @@ export const reserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state
 export const manualReserveSql=`INSERT INTO event_continuous_dispatch(dispatch_id,state,created_at,updated_at,scope,task_id)
  SELECT ?,'dispatching',?,?,'manual',t.task_id FROM event_application_tasks t
  WHERE t.origin='manual' AND ((json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_authorized_fill')=1) OR (json_extract(t.payload,'$.parked_resume')=1 AND t.resume_lease IS NOT NULL)) AND t.state='QUEUED' AND t.stop_requested=0 AND t.retry_after<=?
- AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE (state='CLAIMED' OR (state='UNKNOWN_OUTCOME' AND stop_requested=0)) OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url' AND COALESCE(json_extract(payload,'$.parked_resume'),0)<>1))
+ AND ((t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_fresh_attempt')=1 AND json_extract(t.payload,'$.owner_authorized_fill')=1 AND t.resume_lease IS NULL) OR NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0))
+ AND NOT EXISTS(SELECT 1 FROM event_application_tasks WHERE state='CLAIMED' OR (origin='manual' AND state='QUEUED' AND COALESCE(json_extract(payload,'$.source'),'')<>'owner_url' AND COALESCE(json_extract(payload,'$.parked_resume'),0)<>1))
  AND NOT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping'))
  AND NOT EXISTS(SELECT 1 FROM visible_fill_requests WHERE status IN ('dispatching','accepted','executing'))
  AND NOT EXISTS(SELECT 1 FROM event_continuous_dispatch WHERE state IN ('dispatching','accepted','running','invoking','blocked'))

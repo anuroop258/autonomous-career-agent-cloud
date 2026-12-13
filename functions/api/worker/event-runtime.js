@@ -116,6 +116,12 @@ async function timeoutAudit(env,dispatch){
  if(!row)return reply({detail:'Exact dispatch not found'},404);
  return reply({mode:'read_only_timeout_audit',applications_enabled:false,record:row});
 }
+async function freshOwnerDispatch(env,dispatch=null,run=null){
+ if(env.EVENT_OWNER_URL_BATCH_ENABLED!=='1')return false;
+ const sql="SELECT d.task_id FROM event_continuous_dispatch d JOIN event_application_tasks t ON t.task_id=d.task_id WHERE d.scope='manual' AND d.state IN ('running','invoking') AND t.state='QUEUED' AND t.stop_requested=0 AND (t.origin='manual' AND json_extract(t.payload,'$.source')='owner_url' AND json_extract(t.payload,'$.owner_fresh_attempt')=1 AND json_extract(t.payload,'$.owner_authorized_fill')=1 AND t.resume_lease IS NULL)"+(dispatch===null?"":" AND d.dispatch_id=? AND d.workflow_run_id=?")+" LIMIT 1";
+ const stmt=env.DB.prepare(sql);
+ return Boolean(await (dispatch===null?stmt:stmt.bind(dispatch,run)).first());
+}
 export async function onRequestGet({env,request}){
  let stage='configuration';
  try{
@@ -145,7 +151,7 @@ export async function onRequestGet({env,request}){
   if(legacy.n)return reply({ready:false,detail:'Legacy task lane is occupied'},409);
   stage='uncertain_execution_fence';
   const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0").first();
-  if(unsafe.n)return reply({ready:false,detail:'Uncertain execution requires reconciliation; queued work preserved',applications_enabled:false},409);
+  if(unsafe.n&&!await freshOwnerDispatch(env))return reply({ready:false,detail:'Uncertain execution requires reconciliation; queued work preserved',applications_enabled:false},409);
   stage='event_task_schema';
   const queue=await env.DB.prepare("SELECT SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued, SUM(CASE WHEN state='CLAIMED' THEN 1 ELSE 0 END) AS claimed FROM event_application_tasks").first();
   let selection={};
@@ -199,7 +205,8 @@ export async function onRequestPost({request,env}){
  const active=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('queued','running','stopping')").first();
  if(active.n)return reply({detail:'Legacy native lane is active; nothing launched'},409);
  const unsafe=await env.DB.prepare("SELECT COUNT(*) AS n FROM event_application_tasks WHERE state='UNKNOWN_OUTCOME' AND stop_requested=0").first();
- if(unsafe.n)return reply({detail:'Uncertain execution requires reconciliation; no provider invoked'},409);
+ const freshOwner=scoped&&await freshOwnerDispatch(env,body.dispatch_id,body.workflow_run_id);
+ if(unsafe.n&&!freshOwner)return reply({detail:'Uncertain execution requires reconciliation; no provider invoked'},409);
  if(provider==='apify'){
   const budget=await apifyBudget(env.APIFY_VALIDATION_TOKEN);
   if(!budget.can_reserve_one_run)return reply({detail:'Apify free-credit balance or idle capacity not verified; no execution sent',budget},409);
@@ -240,7 +247,8 @@ export async function onRequestPost({request,env}){
   if(!enqueue.ok)return reply({detail:'Verified candidate was rejected by the original gateway'},enqueue.status);
  }
  // Authoritative history is provided in memory; never restore an old DB over D1.
- if(!history)history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
+ if(freshOwner)history={success:true,results:[]};
+ else if(!history)history=await env.DB.prepare('SELECT url,status FROM applications LIMIT 10001').all();
  if(!history.success||history.results.length>10000)return reply({detail:'Shared history unavailable; no provider invoked'},503);
  try{
   let reservation=null;
@@ -251,11 +259,11 @@ export async function onRequestPost({request,env}){
   const parkedResume=scoped&&reservation?.scope==='manual'?await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND state='QUEUED' AND (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL)").bind(reservation.task_id).first():null;
   const ledger=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_submission_intents'").first();
   const intents=ledger?await env.DB.prepare("SELECT state FROM event_submission_intents WHERE state='RESERVED' LIMIT 1").first():null;
-  if(intents)return reply({detail:'Unresolved submission intent; reconcile before launching another job'},409);
+  if(intents&&!freshOwner)return reply({detail:'Unresolved submission intent; reconcile before launching another job'},409);
   const policy=ledger&&env.EVENT_AUTO_SUBMIT_ENABLED==='1'&&scoped&&provider==='railway'?await env.DB.prepare("SELECT enabled FROM event_submission_policy WHERE singleton=1").first():null;
   const manualConsent=policy?.enabled===1&&reservation?.scope==='manual'?await env.DB.prepare("SELECT task_id FROM event_application_tasks WHERE task_id=? AND origin='manual' AND state='QUEUED' AND ((json_extract(payload,'$.source')='owner_url' AND json_extract(payload,'$.owner_authorized_fill')=1) OR (json_extract(payload,'$.parked_resume')=1 AND resume_lease IS NOT NULL)) AND json_extract(payload,'$.owner_authorized_submit')=1").bind(reservation.task_id).first():null;
   const submissionEnabled=policy?.enabled===1&&(reservation?.scope==='continuous'||Boolean(manualConsent));
-  if(ledger){
+  if(ledger&&!freshOwner){
    const receipts=await env.DB.prepare("SELECT json_extract(t.payload,'$.target_url') AS url,'SUBMITTED' AS status FROM event_submission_intents i JOIN event_application_tasks t ON t.task_id=i.task_id WHERE i.state='CONFIRMED' LIMIT 10001").all();
    if(!receipts.success||history.results.length+receipts.results.length>10000)return reply({detail:'Confirmed application history unavailable'},503);
    history.results.push(...receipts.results);
