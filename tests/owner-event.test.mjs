@@ -122,7 +122,7 @@ test("assistance draft is encrypted, owner-only, bound to challenged attempt and
  f.db.prepare("UPDATE assistance_drafts SET expires_at=0").run();assert.deepEqual(await(await call(read,auth)).json(),{available:false});
  assert.equal((await call(save,runner)).status,200);
  f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
- assert.deepEqual(await(await call(read,auth)).json(),{available:false});
+ assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
  assert.equal((await call(save,runner)).status,409);
 });
 
@@ -144,6 +144,8 @@ test("review-ready applications can store and read the exact attempt draft witho
  assert.equal((await call({...save,reason:"READY_TO_SUBMIT"},runner)).status,200);
  assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
  f.db.prepare("UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN' WHERE task_id=?").run(id);
+ assert.deepEqual((await(await call(read,auth)).json()).fields,fields);
+ f.db.prepare("UPDATE event_application_tasks SET lease='different-attempt' WHERE task_id=?").run(id);
  assert.deepEqual(await(await call(read,auth)).json(),{available:false});
 });
 
@@ -212,7 +214,7 @@ test("dashboard counts retained reviews and distinguishes current saved drafts a
  f.db.exec("CREATE TABLE assistance_drafts(task_id TEXT PRIMARY KEY,lease TEXT NOT NULL,saved_at INTEGER,expires_at INTEGER,nonce TEXT,ciphertext TEXT)");
  for(const [id,lease,expiry] of [["review","lease0",now+3600],["challenge","old-lease",now+3600],["submitted","lease2",now+3600],["uncertain","lease3",now+3600]])f.db.prepare("INSERT INTO assistance_drafts VALUES(?,?,?,?,?,?)").run(id,lease,now,expiry,"private-nonce","private-ciphertext");
  const d=await(await f.call()).json();assert.equal(d.available,true);assert.equal(d.counts.DRY_RUN_READY,1);assert.equal(d.counts.ACTION_REQUIRED,1);assert.equal(d.counts.SUBMITTED,1);assert.equal(d.counts.UNKNOWN_OUTCOME,1);
- const byId=Object.fromEntries(d.tasks.map(t=>[t.task_id,t]));assert.equal(byId.review.draft_available,true);assert.equal(byId.challenge.draft_available,false);assert.equal(byId.submitted.draft_available,false);assert.equal(byId.submitted.state,"SUBMITTED");assert.equal(byId.uncertain.draft_available,false);assert.ok(!JSON.stringify(d).includes("private-ciphertext"));
+ const byId=Object.fromEntries(d.tasks.map(t=>[t.task_id,t]));assert.equal(byId.review.draft_available,true);assert.equal(byId.challenge.draft_available,false);assert.equal(byId.submitted.draft_available,true);assert.equal(byId.submitted.state,"SUBMITTED");assert.equal(byId.uncertain.draft_available,true);assert.ok(!JSON.stringify(d).includes("private-ciphertext"));
  f.db.prepare("UPDATE assistance_drafts SET expires_at=? WHERE task_id='review'").run(now-1);assert.equal((await(await f.call()).json()).tasks.find(t=>t.task_id==="review").draft_available,false);
 });
 
