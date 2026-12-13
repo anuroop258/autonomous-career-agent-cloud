@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {isolateEndedApplication} from '../functions/_lib/isolated_application.js';
 import {handle as gateway} from '../functions/_lib/event_delivery_preview.js';
 import {onRequestPost as submit} from '../functions/api/submission-intent.js';
-import {reserveSql,dispatchDiagnostics} from '../functions/_lib/continuous_dispatch.js';
+import {reserveSql,manualReserveSql,dispatchDiagnostics} from '../functions/_lib/continuous_dispatch.js';
 const oldUrl='https://jobs.lever.co/fixture/00000000-0000-4000-8000-000000000001/apply';
 const newUrl='https://jobs.lever.co/fixture/00000000-0000-4000-8000-000000000002/apply';
 const did='c953f204-6d73-4ad7-82bd-6caab13767e2';
@@ -79,25 +79,53 @@ function prelaunchFixture(){
  f.db.prepare("UPDATE event_application_tasks SET payload=?,state='BLOCKED',outcome='JOB_REVERIFICATION_FAILED',launch_started=0,attempt=1 WHERE task_id='old'").run(JSON.stringify(p));
  return f;
 }
-test('owner explicitly requeues a never-launched verification failure with same task and preserved history',async()=>{
+test('each manual URL creates an independent task and leaves previous attempts unchanged',async()=>{
  const f=prelaunchFixture();
  const response=await queueOwnerUrls(f.env,[oldUrl],true);assert.equal(response.status,202);
- const d=await response.json();assert.equal(d.queued,1);assert.equal(d.results[0].task_id,'old');assert.equal(d.results[0].recovered_prelaunch,true);
- const row=f.db.prepare("SELECT * FROM event_application_tasks WHERE task_id='old'").get();assert.equal(row.attempt,1);assert.equal(row.state,'QUEUED');assert.equal(row.lease,null);assert.equal(row.launch_started,0);assert.equal(JSON.parse(row.payload).owner_authorized_submit,true);
- assert.ok(f.db.prepare("SELECT COUNT(*) n FROM event_attempt_history WHERE task_id='old' AND outcome='JOB_REVERIFICATION_FAILED'").get().n);
- assert.equal((await(await queueOwnerUrls(f.env,[oldUrl],true)).json()).queued,0);
+ const d=await response.json();assert.equal(d.queued,1);assert.notEqual(d.results[0].task_id,'old');assert.equal(d.results[0].fresh_attempt,true);
+ const row=f.db.prepare("SELECT * FROM event_application_tasks WHERE task_id=?").get(d.results[0].task_id);assert.equal(row.attempt,0);assert.equal(row.state,'QUEUED');assert.equal(row.lease,null);assert.equal(row.launch_started,0);assert.equal(JSON.parse(row.payload).owner_authorized_submit,true);
+ assert.equal(f.db.prepare("SELECT outcome FROM event_application_tasks WHERE task_id='old'").get().outcome,'JOB_REVERIFICATION_FAILED');
+ const next=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(next.queued,1);assert.notEqual(next.results[0].task_id,row.task_id);
 });
-test('explicit retry cannot revive uncertain, launched, expired-cap, stopped, reserved, or active attempts',async()=>{
+test('manual URL ignores ended historical outcomes, but the actual active dispatch retains the lane',async()=>{
  for(const sql of [
   "UPDATE event_application_tasks SET state='UNKNOWN_OUTCOME',outcome='SUBMISSION_UNCERTAIN'",
   "UPDATE event_application_tasks SET launch_started=1",
   "UPDATE event_application_tasks SET attempt=3",
   "UPDATE event_application_tasks SET stop_requested=1",
-  "UPDATE event_application_tasks SET lease_until=9999999999",
-  "UPDATE event_continuous_dispatch SET state='blocked'",
   "INSERT INTO event_submission_intents(task_id,job_key,posting_identity,attempt,lease,permit,created_at,state,updated_at) VALUES('old','old','lever:fixture:00000000-0000-4000-8000-000000000001',1,'expired','hold',1,'UNCERTAIN',1)",
   "INSERT INTO applications VALUES('"+oldUrl+"','APPLIED')"
- ]){const f=prelaunchFixture();f.db.exec(sql);const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,0,sql);}
+ ]){const f=prelaunchFixture();f.db.exec(sql);const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,1,sql);assert.ok(f.db.prepare(manualReserveSql).get('fresh-dispatch',f.t,f.t,f.t,f.t-86400,100));}
+ for(const sql of ["UPDATE event_application_tasks SET state='CLAIMED'","UPDATE event_continuous_dispatch SET state='blocked'"]){
+  const f=prelaunchFixture();f.db.exec(sql);const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,1);assert.equal(f.db.prepare(manualReserveSql).get('fresh-dispatch',f.t,f.t,f.t,f.t-86400,100),undefined);
+ }
+});
+test('explicit manual duplicate can claim and authorize a new one-use permit; automatic identity remains fenced',async()=>{
+ const f=fixture();await isolateEndedApplication(f.env,f.fetcher,f.t);
+ f.db.prepare("INSERT INTO applications VALUES(?,'APPLIED')").run(oldUrl);
+ const d=await(await queueOwnerUrls(f.env,[oldUrl],true)).json();assert.equal(d.queued,1);
+ const task=d.results[0].task_id;
+ const dispatch='c953f204-6d73-4ad7-82bd-6caab13767e3';
+ assert.ok(f.db.prepare(manualReserveSql).get(dispatch,f.t,f.t,f.t,f.t-86400,100));
+ f.db.prepare("UPDATE event_continuous_dispatch SET state='invoking' WHERE dispatch_id=?").run(dispatch);
+ const claim=(await(await f.call(ctx=>gateway(ctx,'worker'),{action:'claim',origin:'manual',task_id:task,worker:'fixture'})).json()).task;assert.equal(claim.task_id,task);
+ f.db.prepare("UPDATE event_application_tasks SET launch_started=1,last_verified_at=? WHERE task_id=?").run(f.t,task);
+ const ready={action:'reserve',task_id:task,lease:claim.lease,mode:'authorized_submit',observed_url:oldUrl,resume_verified:true,required_fields_verified:true,same_tab:true,human_challenge:false,final_control_verified:true,history_clear:true};
+ const response=await f.call(submit,ready);assert.equal(response.status,200);
+ const permit=(await response.json()).permit;
+ assert.equal((await f.call(submit,ready)).status,409);
+ const arm={action:'authorize_click',task_id:task,lease:claim.lease,permit};
+ assert.equal((await f.call(submit,arm)).status,200);assert.equal((await f.call(submit,arm)).status,409);
+ const finish={action:'finish',task_id:task,lease:claim.lease,permit,observed_url:oldUrl,confirmation_kind:'employer_confirmation',evidence_sha256:'a'.repeat(64)};
+ assert.equal((await(await f.call(submit,finish)).json()).state,'CONFIRMED');assert.equal((await(await f.call(submit,finish)).json()).state,'CONFIRMED');
+ assert.equal(f.db.prepare("SELECT state FROM event_submission_intents WHERE task_id='old'").get().state,'UNCERTAIN');
+ assert.equal(f.db.prepare("SELECT posting_identity FROM event_submission_intents WHERE task_id=?").get(task).posting_identity,'lever:fixture:00000000-0000-4000-8000-000000000001#manual:'+task);
+ // Isolate the new receipt's task, then exercise automatic reserve against the
+ // manual receipt alone, without an applications-table duplicate.
+ f.db.prepare("UPDATE event_application_tasks SET state='BLOCKED' WHERE task_id=?").run(task);
+ f.db.exec("DELETE FROM applications; DELETE FROM event_submission_intents WHERE task_id='old'");
+ f.addNew(oldUrl,'automatic');f.db.prepare("UPDATE event_application_tasks SET state='CLAIMED',lease='auto',lease_until=?,attempt=1,launch_started=1,last_verified_at=? WHERE task_id='automatic'").run(f.t+300,f.t);
+ assert.equal((await f.call(submit,{...ready,task_id:'automatic',lease:'auto'})).status,409);
 });
 
 
